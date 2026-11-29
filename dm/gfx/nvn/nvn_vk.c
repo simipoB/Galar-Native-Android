@@ -3520,6 +3520,16 @@ static VkImageView tex_view_for_(int tid, const spv_res *r, int storage, const c
             if (ok) f = nf;
         }
     }
+    // A shadow (depth-compare) binding given a texture that is not depth: the shader's Dref lookup on a colour view is outside Vulkan (a format must support depth
+    //   comparison; colour formats do not on Vulkan 1.0 drivers), and swsh-recomp traced a lost device on an NVIDIA GPU to exactly this in Sword / Shield (its 0.2.0
+    //   notes, "depth stand-in"). Logged with the shader and the format (8 times). DM_VK_DREF_GUARD=1 binds the 1x1 depth stand-in of its kind instead (dummy_view),
+    //   0 keeps the colour view; the default is the stand-in for Paldea (its Adreno lost-device reports) and the colour view for Sword / Shield and Arceus (as before)
+    if (!storage && r->depth && !(x->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+        static int guard = -1; if (guard < 0) { const char *e = getenv("DM_VK_DREF_GUARD"); guard = e ? atoi(e) > 0 : DM_PORT_PALDEA; }
+        static int said; if (said++ < 8) VLOG("[RED] shader %s binding %s compares depth on texture ID %d, a colour texture (vk format %d, %ux%u): %s", skey ? skey : "-", r->name, tid, x->fmt,
+                                             x->w, x->h, guard ? "the depth stand-in instead (DM_VK_DREF_GUARD=0: the colour view)" : "its colour view, as before (DM_VK_DREF_GUARD=1: a depth stand-in)");
+        if (guard) return VK_NULL_HANDLE;
+    }
     VkImageAspectFlags asp = x->aspect;
     if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) asp = rg.has_v && rg.v.set_dsmode && rg.v.dsmode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL && fmt_has_stencil(x->fmt) ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
     if (storage) { if (!(x->usage & VK_IMAGE_USAGE_STORAGE_BIT)) { RED_ONCE(16, "texture ID %d bound as an image lacks storage usage", tid); return VK_NULL_HANDLE; } memcpy(vk, SW_ID, 4); }
