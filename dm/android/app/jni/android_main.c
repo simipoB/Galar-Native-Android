@@ -82,7 +82,13 @@ static void choose_profile(const char *root) {
     if (!strcmp(g_prof_id, "1")) snprintf(g_prof, sizeof g_prof, "%s", g_files);
     else { snprintf(p, sizeof p, "%s/profiles", g_files); mkdir(p, 0755); snprintf(g_prof, sizeof g_prof, "%s/%s", p, g_prof_id); mkdir(g_prof, 0755); }
 }
-void *front_metal_layer(void) { return atomic_load(&g_window); }   // the window the Vulkan replay presents to (the name is the Apple front ends' interface)
+// Unseen (between Android's onStop and onStart: the lock screen, home, another app full screen) the game keeps running with "Keep playing", but nothing is presented:
+//   Android may keep the window alive behind the lock screen, and every frame there was presented (upscaler, frame generation, overlay) for nobody. The renderer
+//   takes it as no window (nvn_vk.c present_window_locked frees the swapchain and paces instead) and makes a new swapchain on the next frame after onStart.
+//   onStop, not onPause: a paused app in split screen or picture-in-picture is still on screen. DM_BG_PRESENT=1 keeps presenting while unseen (the old behaviour)
+static _Atomic int g_unseen;
+static int bg_present(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_BG_PRESENT"); v = e && !strcmp(e, "1"); } return v; }
+void *front_metal_layer(void) { return atomic_load(&g_unseen) ? NULL : atomic_load(&g_window); }   // the window the Vulkan replay presents to (the name is the Apple front ends' interface)
 void *front_android_window(void) { return atomic_load(&g_window); }
 // The game's keyboard (its name entry): the app's Android dialog (app/java/com/nxnative/TextInput.java) with the phone's keyboard, on the UI thread; this game thread
 // waits for it (hle_swkbd.c stops the game's clock meanwhile). 1 OK (out holds the text, UTF-8), 0 cancelled, -1 no dialog (then the game takes it as cancelled)
@@ -2171,6 +2177,8 @@ static void on_cmd(struct android_app *app, int32_t cmd) {
         case APP_CMD_LOST_FOCUS: touch_ui_release(); if (g_started && !bg_play()) { dm_focus_set(2); } break;
         case APP_CMD_PAUSE: touch_ui_release(); if (g_started && nvn_vk_heap_alive) nvn_vk_heap_alive(); if (g_started) { if (!bg_play()) { dm_focus_set(3); dm_audio_suspend(1); } if (nvn_vk_cache_save) nvn_vk_cache_save(); } break;
         case APP_CMD_RESUME: if (g_started) { dm_focus_set(1); dm_audio_suspend(0); swapin_start(); } break;
+        case APP_CMD_STOP: if (!bg_present()) { atomic_store(&g_unseen, 1); if (g_started && nvn_vk_window_term) nvn_vk_window_term(); fprintf(stderr, "app unseen: frames not presented until it is back\n"); } break;
+        case APP_CMD_START: if (atomic_exchange(&g_unseen, 0)) fprintf(stderr, "app seen again: presenting\n"); break;
     }
 }
 void android_main(struct android_app *app) {
