@@ -289,6 +289,9 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         fprintf(stderr, "power: %s, set while playing\n", on ? "battery saver" : "balanced"); }
     else if (!strcmp(k, "DM_FPS_TARGET")) {   // 30 / 60 at once with the live frame rate (the hold limit, the window's rate, the display pacing); otherwise the next start
         int dyn = v && !strcmp(v, "dyn");
+        { extern int dm_step_pinned __attribute__((weak));   // (Sword / Shield: Dynamic needs the step pin, put in at load: without it, from the next start)
+          if (dyn && display_galar() && !(&dm_step_pinned && dm_step_pinned)) { fprintf(stderr, "frame rate: Dynamic from the next start (the step pin goes in at load)\n");
+              (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0); return JNI_FALSE; } }
         { extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, dyn); }   // (the game step follows the hold: hle_nvn.c vstep_tick)
         int t = dyn ? 60 : v ? atoi(v) : 0; if (!v) { const char *a = getenv("DM_AUTO_FPS"); t = a && atoi(a) >= 60 ? 60 : 30; }   // (Auto: the phone profile's)
         if (g_fps_guard > 0 && (t == 30 || t == 60)) { g_fps_guard = dyn || t == 30 ? 30 : 60; fprintf(stderr, "fps guard: now defends %d fps%s\n", g_fps_guard, dyn ? " (Dynamic: 60 where the phone can, the picture kept)" : ""); }
@@ -1743,10 +1746,14 @@ static void host_start(void) {
     // Pokémon Sword / Shield: 30 fps for every player (the owner's call, 2026-11-21): 60 and Dynamic slowed the game on phones that could not hold 60 (the game's
     //   own step chooser, main+0x5df360, reads the GPU time too short and picks the 16.67 ms step), and Dynamic stayed at 30. A saved 60 / Dynamic and Auto's 60 are
     //   ignored; DM_UNLOCK_EXPERIMENTS=1 in env.txt lifts the lock (development)
+    //   12-07 (the owner): Dynamic is back for Sword / Shield, with the step pin (loader.c galar_step_pin): the game's step is always the host's step word, which
+    //   follows the hold (hle_nvn.c vstep_tick: 16.67 ms at 60, 33.33 ms at 30), so a phone under 60 plays at the right speed. A saved 60 becomes Dynamic (a fixed
+    //   1 / 60 step is what slowed the game); Auto stays 30. DM_UNLOCK_EXPERIMENTS=1 keeps a fixed 60 (development)
     { const char *u = getenv("DM_UNLOCK_EXPERIMENTS"), *ft = getenv("DM_FPS_TARGET");
       if (display_galar() && !(u && !strcmp(u, "1"))) {
-        if (ft && *ft && strcmp(ft, "30")) fprintf(stderr, "boot: frame rate is 30 for Sword / Shield (env.txt had DM_FPS_TARGET=%s)\n", ft);
-        unsetenv("DM_FPS_TARGET"); unsetenv("DM_AUTO_FPS"); unsetenv("DM_FPS_DYN"); } }
+        if (ft && (!strcmp(ft, "dyn") || atoi(ft) >= 60)) { if (strcmp(ft, "dyn")) fprintf(stderr, "boot: frame rate %s for Sword / Shield: Dynamic (60 where the phone holds it, 30 where not)\n", ft); setenv("DM_FPS_TARGET", "dyn", 1); }
+        else { if (ft && *ft && strcmp(ft, "30")) fprintf(stderr, "boot: frame rate is 30 for Sword / Shield (env.txt had DM_FPS_TARGET=%s)\n", ft); unsetenv("DM_FPS_TARGET"); }
+        unsetenv("DM_AUTO_FPS"); } }
     { const char *ft = getenv("DM_FPS_TARGET"); if (ft && !strcmp(ft, "dyn")) { setenv("DM_FPS_TARGET", "60", 1); setenv("DM_FPS_DYN", "1", 1); }
       extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, getenv("DM_FPS_DYN") != NULL); }
     fps_guard_init();   // (before the phone profile: Graphics chosen by hand only)

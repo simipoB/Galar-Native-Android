@@ -892,14 +892,16 @@ static int galar_shadow_patch(module_t *m, int64_t p0, int64_t p1) {
 //   CSEL W2 ... at +0x5df460 and +0x5df508). Only entry 1 (+0x203eeb8) is the step word the host feeds at 60 (hle_nvn.c vstep_tick); the other entries are the
 //   game's own. Pinned, both selects give index 1 (MOV W2, #1): the step is always that word -- 33.3 ms at the game's own 30, the host's real step at 60. Same
 //   addresses in Sword and Shield (this part of the code is not shifted)
+int dm_step_pinned;   // (android_main.c: Dynamic chosen while playing takes effect at once only with the pin in)
 static int galar_step_pin(module_t *m, int64_t p0, int64_t p1) {
     const char *e = getenv("DM_STEP_PIN"); int64_t d;
-    if (!e || strcmp(e, "1")) return 0;
+    if (e ? strcmp(e, "1") : !getenv("DM_FPS_DYN")) return 0;   // (on with Dynamic, 12-07: the step follows the hold; DM_STEP_PIN=0 leaves it out)
     int gi = galar_shift(m, &d); if (!gi) return 0;
     uint64_t so[2] = { 0x5df460, 0x5df508 }; const uint32_t ow[2] = { 0x1a89c2c2u, 0x1a8bc122u }, nw = 0x52800022u;
     if (!words_are(m, p0, p1, so, ow, 2)) { LOG("[RED] %s: step pin not applied (the step code differs)", m->name); return 0; }
     for (int i = 0; i < 2; i++) memcpy(m->base + so[i], &nw, 4);
-    LOG("%s: step pin for %s: the game's step is always the step word (DM_STEP_PIN, test switch)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2");
+    dm_step_pinned = 1;
+    LOG("%s: step pin for %s: the game's step is always the step word (%s)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2", e ? "DM_STEP_PIN" : "Dynamic frame rate");
     return 2;
 }
 // Draw distance (DM_DRAW_DIST, percent 50-200, Graphics → Draw distance; from the next start) for Sword and Shield 1.3.2: the terrain detail layers (grass and the other
