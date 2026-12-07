@@ -930,6 +930,26 @@ static int galar_step_pin(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: step pin for %s: the game's step is always the step word (%s)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2", e ? "DM_STEP_PIN" : "Dynamic frame rate");
     return 2;
 }
+// The game's own 60 Hz scheduler (fixed 60: DM_FPS_TARGET=60 without Dynamic; DM_SWSH_SCHED=0 keeps the patch below, =1 also asks for it) for Sword and Shield 1.3.2,
+//   after seedds/nxnative (MIT, 2b703d4c / 5a16b150, engine_patches.py sword_shield_scheduler). The scheduler keeps two slots, presentation and update, each an index into
+//   the period table (main+0x203eeb0: 16,666,667 and 33,333,334 ns first). Its constructor seeds both with 33.3 ms (+0x5de834, MOVZ/MOVK W9 → 16,666,667) and the app's
+//   two selectors pass index 1 (MOV W2, #1 at +0x620c presentation, +0x61f0 update → index 0). The game then runs its updates at 60 Hz itself, its 30 Hz animations
+//   half a tick each, and asks for present interval 1: no step word from the host. Fixed: a frame that runs late is slow motion, so Dynamic keeps the step pin.
+//   Same offsets in both games (matched with upstream's function fingerprints, 12-07)
+static int swsh_sched(module_t *m, int64_t p0, int64_t p1) {
+    const char *e = getenv("DM_SWSH_SCHED"), *ft = getenv("DM_FPS_TARGET"); int64_t d;
+    if (e ? strcmp(e, "1") : !(ft && !strcmp(ft, "60"))) return 0;
+    if (getenv("DM_FPS_DYN")) return 0;   // (Dynamic: the step pin and the host's step)
+    int gi = galar_shift(m, &d); if (!gi) return 0;
+    uint64_t tb[2]; memcpy(tb, m->base + 0x203eeb0, 16);
+    uint64_t so[4] = { 0x5de834, 0x5de838, 0x620c, 0x61f0 }; const uint32_t ow[4] = { 0x52940ac9u, 0x72a03f89u, 0x320003e2u, 0x320003e2u },
+        nw[4] = { 0x528a0569u, 0x72a01fc9u, 0x52800002u, 0x52800002u };
+    if (tb[0] != 16666667u || tb[1] != 33333334u || !words_are(m, p0, p1, so, ow, 4)) { LOG("[RED] %s: the 60 Hz scheduler not applied (its code or period table differs): the 60 fps patch instead", m->name); return 0; }
+    for (int i = 0; i < 4; i++) memcpy(m->base + so[i], &nw[i], 4);
+    dm_step_hz = 60;   // (the host paces 60 Hz slots; the game's own step, no step word)
+    LOG("%s: 60 fps for %s through the game's own 60 Hz scheduler: presentation and update periods 16.67 ms (DM_SWSH_SCHED=0: the 60 fps patch)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2");
+    return 4;
+}
 // Draw distance (DM_DRAW_DIST, percent 50-200, Graphics → Draw distance; from the next start) for Sword and Shield 1.3.2: the terrain detail layers (grass and the other
 //   instanced field objects, terrain_draw_setting's visible distance and fade bands, main+0xccb000) are shown by a squared camera distance computed once per layer in
 //   main+0xccec80 (FADDP V2.2S at +0xcced80, stored and reused by every comparison). That one is scaled by 1 / k^2 in a small cave at the end of the rewriter's code area:
@@ -1148,6 +1168,7 @@ static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, in
     n += galar_res_patch(m, p0, p1);   // (before wide_render_patch: with a resolution chosen, that one finds its words changed and stays out)
     n += wide_render_patch(m, p0, p1);
     n += gr_hooks(m, p0, p1);
+    { int sc = swsh_sched(m, p0, p1); if (sc) return n + sc; }   // (fixed 60: the game's own 60 Hz scheduler in place of the patch below)
     return n + fps_patch(m, lim, p0, p1);
 }
 // Built-in: DM_FPS_TARGET=60..120 (opt-in, the in-game menu; experimental) for Pokémon Shield and Sword 1.3.2's main: the present interval the game asks NVN for, 2 (30 fps),
