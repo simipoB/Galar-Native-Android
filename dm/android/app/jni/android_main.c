@@ -920,6 +920,38 @@ static void lowspec(void) { }
 static void style_fx(void) { }
 static void draw_distance(void) { }
 #endif
+// Sword / Shield's wild Pokémon spawn distance (DM_SPAWN_DIST, percent 50-99; the quality tier sets it on mid / low phones): the player's own placement.gfpak with
+//   the spawners' activation and despawn shapes scaled (galar_spawn.h), made once into <files>/spawn and laid over the RomFS after every mod (a mod's own pack wins).
+//   Fewer spawners live around the player: fewer Pokémon spawned, animated and drawn at once. Remade when the percent or the source file changes
+#if !DM_PORT_ARCEUS && !DM_PORT_PALDEA
+#include "galar_spawn.h"
+static void galar_spawn(void) {
+    const char *e = getenv("DM_SPAWN_DIST"); int pct = e ? atoi(e) : 100; if (pct >= 100 || pct < 50) return;
+    const char *rf = getenv("DM_ROMFS"); char rom[1100], in[1300], root[1100], out[1300], stamp[1200], want[128], have[128] = "";
+    if (rf && *rf) snprintf(rom, sizeof rom, "%s", rf); else snprintf(rom, sizeof rom, "%s/RomFS", g_game);
+    snprintf(in, sizeof in, "%s/bin/archive/field/resident/placement.gfpak", rom); struct stat st;
+    if (stat(in, &st)) { fprintf(stderr, "boot: [RED] spawn distance %d %%: no placement.gfpak in %s\n", pct, rom); return; }
+    snprintf(root, sizeof root, "%s/spawn/romfs", g_files); snprintf(out, sizeof out, "%s/bin/archive/field/resident/placement.gfpak", root);
+    snprintf(stamp, sizeof stamp, "%s/spawn/stamp.txt", g_files); snprintf(want, sizeof want, "%d %lld %lld", pct, (long long)st.st_size, (long long)st.st_mtime);
+    { FILE *f = fopen(stamp, "r"); if (f) { if (!fgets(have, sizeof have, f)) have[0] = 0; fclose(f); } }
+    struct stat so; long c = 0;
+    if (strcmp(have, want) || stat(out, &so)) {
+        FILE *f = fopen(in, "rb"); if (!f) return; uint8_t *d = malloc((size_t)st.st_size); size_t got = d ? fread(d, 1, (size_t)st.st_size, f) : 0; fclose(f);
+        uint8_t *o = NULL; size_t on = 0; c = got == (size_t)st.st_size ? gs_scale_pack(d, got, pct / 100.0f, &o, &on) : -1; free(d);
+        if (c <= 0) { fprintf(stderr, "boot: [RED] spawn distance %d %%: the player's placement.gfpak could not be read or changed (%ld)\n", pct, c); free(o); return; }
+        char dir[1300]; snprintf(dir, sizeof dir, "%s", out); for (char *q = dir + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(dir, 0770); *q = '/'; }
+        f = fopen(out, "wb"); int ok = f && fwrite(o, 1, on, f) == on; if (f && fclose(f)) ok = 0; free(o);
+        if (!ok) { unlink(out); fprintf(stderr, "boot: [RED] spawn distance %d %%: could not write %s\n", pct, out); return; }
+        f = fopen(stamp, "w"); if (f) { fputs(want, f); fclose(f); }
+    }
+    const char *ov = getenv("DM_ROMFS_OVERLAY"); char all[4096];
+    snprintf(all, sizeof all, "%s%s%s", ov && *ov ? ov : "", ov && *ov ? ":" : "", root); setenv("DM_ROMFS_OVERLAY", all, 1);   // (last: a mod's own pack comes first)
+    if (c) fprintf(stderr, "boot: spawn distance %d %%: %ld spawner shape values scaled in the player's own placement.gfpak (RomFS overlay %s)\n", pct, c, root);
+    else fprintf(stderr, "boot: spawn distance %d %% (made before, RomFS overlay %s)\n", pct, root);
+}
+#else
+static void galar_spawn(void) { }
+#endif
 // "No reflections" (profile key flat_normals, the menu's DM_FLAT_NORMALS, on unless 0): the game's terrain packs with their ground and bark normal maps made flat, made by
 //   the setup from the player's own files (dm/android/tools/flat_normals.py) into <game>/flat_normals, laid over the RomFS after every mod (hle_fs.c DM_ROMFS_OVERLAY, first
 //   root wins, so a mod's own packs come first). On this engine the detail of those normal maps lit shadowed ground purple (docs/HANDOFF.md, problem 3)
@@ -1788,6 +1820,7 @@ static void host_start(void) {
     mods_romfs(p);
     lowspec();   // Legends: Arceus's "Lower specs" (DM_LOWSPEC): its RomFS files first in the overlay (after the mods: mods_romfs takes a set DM_ROMFS_OVERLAY for env.txt's choice)
     style_fx();   // Legends: Arceus's "Style move effects" (off unless DM_ARC_STYLE_FX=1): the No More Styles start effects first in the overlay
+    galar_spawn();   // Sword / Shield's wild Pokémon spawn distance (DM_SPAWN_DIST): the player's own placement pack, after the mods in the overlay
     draw_distance();   // Legends: Arceus's "Draw distance" (DM_ARC_DRAW): the player's own config files with the distances changed, first in the overlay
     flat_normals();   // Legends: Arceus's "No reflections": its flat normal maps last in the overlay, under any mod
     seed_from_assets();
