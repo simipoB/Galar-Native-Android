@@ -1455,6 +1455,10 @@ static void graphics_auto(void) {
     static int mode = 1, cool, slow, held, wait = 12, primed, lv, since; static uint64_t last_fr;
     const char *g = getenv("DM_GRAPHICS");
     if (!(g && !strcmp(g, "auto") && g_th_mgr && g_th_st) && !g_fps_guard) { heat_guard(); return; }
+    // a 3D render scale the player picked on the slider (not Auto, not the budget tier's cap): no frame-rate steps under it, but the heat guard as for High / Low.
+    //   This was a bare return further down, so a hot phone at a hand-picked 100 % got no heat step at all: Shield on Dynamic at 27 fps, GPU 35 ms with its clock
+    //   held at 55 %, "heat: hot" logged and nothing done (Galaxy S25+, 2026-12-08). Before heat_now below: heat_guard reads it itself (one reading a check)
+    if (getenv("DM_RES_CAP") && !(g_lvl_cap > 0) && dm_res_scale_ready()) { atomic_store(&g_guard_room, 0); heat_guard(); return; }
     int hot = 0, calm = 1;
     // hot from "moderate" (2): the status a Galaxy S25+ sat at with all its cores capped to 1.4-2.2 GHz; "severe" (3) came too late to save the frame rate. Three
     //   checks in a row (heat_now); battery saver: heat counts sooner; Adreno's own GPU limit as in heat_guard
