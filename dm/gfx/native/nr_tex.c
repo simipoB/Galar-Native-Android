@@ -933,14 +933,28 @@ void nr_res_frame(void) {
     double g = nr_gpu_last_ms(); if (g > 0 && g < 1000) { sum += g; n++; }
     if (n < 60) return;
     double avg = sum / n; sum = 0; n = 0;
+    extern _Atomic uint64_t g_nr_shown_total, g_nr_uneven_total; static uint64_t sh0, un0;   // (read every check, also while cooling: each check judges its own frames)
+    uint64_t sh = atomic_load(&g_nr_shown_total), un = atomic_load(&g_nr_uneven_total), dsh = sh - sh0, dun = un - un0; sh0 = sh; un0 = un;
     if (cool > 0) { cool--; return; }
     double budget = budget0 * atomic_load(&g_res_heat);
+    // Frames shown unevenly (nr_api.c: display timing, more than half a refresh off) while the GPU takes over 70 % of the budget count as over it: a frame
+    //   handed over on time whose GPU work needs 26 ms of 33 lands a refresh late whenever the submission starts a little later (Shield's Hammerlocke-like town on
+    //   the S25+, 12-08: 300 frames handed over, 0 late, 74-155 shown unevenly a 10 s, GPU 25-26 ms with its clock held at 51 %; at 90 % of the budget nothing
+    //   ever stepped). The scale that was uneven is not gone back to for 2 minutes. DM_NR_RES_EVEN=0: the GPU's time alone, as before
+    static int even_on = -1; static float even_cap; static int even_hold;
+    if (even_on < 0) { const char *e = getenv("DM_NR_RES_EVEN"); even_on = !(e && !strcmp(e, "0")); }
+    int uneven = even_on && dsh >= 30 && dun * 20 > dsh && avg > 0.7 * budget;   // (over 5 % of the frames shown)
+    if (even_hold > 0 && --even_hold == 0) even_cap = 0;
+    if (uneven) { even_cap = g_res_cur; even_hold = 60;   // (60 checks of 2 s)
+        static int said; if (said++ < 20) NLOG("resolution scale: %llu of %llu frames shown unevenly with the GPU at %.1f ms of %.1f: lighter", (unsigned long long)dun, (unsigned long long)dsh, avg, budget); }
     int k = 0; while (k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) && RES_STEPS[k] > g_res_cur + 0.001f) k++;
     float down = k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) ? RES_STEPS[k + 1] : g_res_cur, up = k > 0 ? RES_STEPS[k - 1] : 1.0f;
-    if (avg > 0.9 * budget && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; up_ok = 0; cool = 1; return; }
-    if (avg > 0.9 * budget && down >= g_res_min - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
+    if ((avg > 0.9 * budget || uneven) && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; up_ok = 0; cool = 1; return; }
+    if ((avg > 0.9 * budget || uneven) && down >= g_res_min - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
     double r = (double)up * up / ((double)g_res_cur * g_res_cur);   // (the pixels a step up adds; the GPU's time grows less than that, so this errs on staying)
     if (hs > 0 && up > hs + 0.001f) up = g_res_cur;   // (not above the settings' scale)
+    if (even_cap > 0 && up >= even_cap - 0.001f) up = g_res_cur;   // (not back to the scale that was uneven, for 2 minutes)
+    if (uneven) { up_ok = 0; return; }
     if (avg < 0.6 * budget && avg * r < 0.8 * budget && up > g_res_cur) { if (++up_ok >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: higher", avg, budget); res_request(up); up_ok = 0; cool = 2; } }
     else if (up <= g_res_cur && g_shadow_half && avg < 0.6 * budget && avg * 1.2 < 0.8 * budget) { if (++up_ok >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every frame again", avg, budget); g_shadow_half = 0; up_ok = 0; cool = 2; } }   // (the map's share counted as 20 %)
     else up_ok = 0;

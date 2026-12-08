@@ -134,6 +134,7 @@ int nr_fps_target(void);
 static vk_pacer g_vkp; static uint64_t g_refresh, g_pid;
 static PFN_vkGetRefreshCycleDurationGOOGLE p_refresh; static PFN_vkGetPastPresentationTimingGOOGLE p_past;
 static struct { uint64_t last_log, n, uneven, pauses, sum, nsum, prev; } PS;
+_Atomic uint64_t g_nr_shown_total, g_nr_uneven_total;   // (running totals of the same: nr_tex.c nr_res_frame steps the scale down for uneven frames)
 extern int dm_fps_live __attribute__((weak));   // (loader.c: the live target the in-game menu switches)
 static uint64_t mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 uint64_t nr_display_refresh_ns(void) { return g_refresh; }   // (nvn_vk.c dm_display_refresh_ns under the native renderer: the game's vsync timer follows the display)
@@ -306,11 +307,11 @@ static int nr_pace(VkSwapchainKHR sc, VkPresentTimeGOOGLE *pt) {
     uint64_t iv = k * r;
     if (p_past) { uint32_t n = 0;
         if (!p_past(N.dev, sc, &n, NULL) && n) { VkPastPresentationTimingGOOGLE t[16]; if (n > 16) n = 16;
-            if (p_past(N.dev, sc, &n, t) >= 0) for (uint32_t i = 0; i < n; i++) { uint64_t a = t[i].actualPresentTime; if (!a) continue; PS.n++; g_vkp.vs = a;
+            if (p_past(N.dev, sc, &n, t) >= 0) for (uint32_t i = 0; i < n; i++) { uint64_t a = t[i].actualPresentTime; if (!a) continue; PS.n++; atomic_fetch_add(&g_nr_shown_total, 1); g_vkp.vs = a;
                 if (pl_on()) { uint64_t e = t[i].earliestPresentTime, s0 = pl_sent_at(t[i].presentID);
                     if (e && a >= e) pl_add(5, (a - e) / 1e6);
                     if (s0) { if (e && e >= s0) pl_add(6, (e - s0) / 1e6); if (a >= s0) pl_add(7, (a - s0) / 1e6); } }
-                if (PS.prev && a > PS.prev) { uint64_t dd = a - PS.prev, ivs = iv / (uint64_t)g_fg_shown; if (dd > 4 * iv) PS.pauses++; else { PS.sum += dd; PS.nsum++; if (dd + r / 2 < ivs || dd > ivs + r / 2) PS.uneven++; } }
+                if (PS.prev && a > PS.prev) { uint64_t dd = a - PS.prev, ivs = iv / (uint64_t)g_fg_shown; if (dd > 4 * iv) PS.pauses++; else { PS.sum += dd; PS.nsum++; if (dd + r / 2 < ivs || dd > ivs + r / 2) { PS.uneven++; atomic_fetch_add(&g_nr_uneven_total, 1); } } }
                 PS.prev = a; } } }
     if (now - PS.last_log >= 10000000000ull) {
         if (PS.last_log && PS.n) NLOG("frame pacing: %llu frames shown in 10 s, %llu uneven, %llu pauses, mean interval %.2f ms (target %.2f ms = %llu refreshes of %.2f ms)",
