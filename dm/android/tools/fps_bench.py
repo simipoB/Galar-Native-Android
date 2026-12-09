@@ -112,7 +112,7 @@ def run_leg(ph, g, d, name, kv, rep, a, out):
         if i == 0: print("  cooling (thermal status %d)" % st)
         time.sleep(60)
     keys = "|".join(re.escape(k.split("=", 1)[0]) for k in kv)
-    head = "".join("%s\\n" % k for k in kv)
+    head = "# fps_bench leg %s\\n" % name + "".join("%s\\n" % k for k in kv)   # (the mark: a later run must never take this file for the player's own)
     # the leg's settings first, then the player's own lines (theirs for the same keys left out, so the file stays readable)
     ph.sh("{ printf '%s'; %s %s; } > %s; rm -f %s" % (head, ("grep -vE '^(%s)=' " % keys) if keys else "cat ", keep, env, log), check=True)
     ph.sh("am force-stop %s; svc power stayon true; input keyevent KEYCODE_WAKEUP" % g["pkg"]); time.sleep(2)
@@ -173,8 +173,11 @@ def main():
     ph = Phone(a.adb, a.serial, a.dry_run); ph.size()
     d = "/sdcard/Android/data/%s/files%s" % (g["pkg"], "/" + g["sub"] if g["sub"] else "")
     env, keep = d + "/env.txt", d + "/env.txt.fpsbench"
-    # the player's env.txt kept once: a copy left by a run that died is the original (this run's would be a leg's)
-    ph.sh("[ -f %s ] || cp %s %s 2>/dev/null || : > %s" % (keep, env, keep, keep), check=True)
+    # the player's env.txt kept once: a copy left by a run that died is the original (this run's would be a leg's). Without such a copy, an env.txt that a bench
+    #   wrote (its first line a leg's mark) is not the player's: stop rather than keep it as theirs and "put it back" at the end (12-08: the player's touch sticks and LSFG lost)
+    if not a.dry_run and ph.sh("[ -f %s ] || head -1 %s 2>/dev/null" % (keep, env)).startswith("# fps_bench"):
+        raise SystemExit("%s was written by a bench (its first line is a leg's mark) and there is no %s: put the player's own env.txt back first" % (env, keep))
+    ph.sh("[ -f %s ] || { cp %s %s 2>/dev/null || : > %s; cp %s %s.$(date +%%Y%%m%%d-%%H%%M%%S); }" % (keep, env, keep, keep, keep, keep), check=True)   # (+ a dated copy, never removed)
     res = []
     try:
         for rep in range(1, a.reps + 1):
