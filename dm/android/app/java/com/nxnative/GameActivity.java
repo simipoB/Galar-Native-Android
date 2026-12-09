@@ -50,7 +50,7 @@ public final class GameActivity extends NativeActivity implements InputManager.I
             android.view.Display d = getDisplay(); if (d == null) return;
             int want = 0;
             if (!GameSettings.get(this, "DM_DISPLAY_RATE").equals("phone")) {
-                String fg = GameSettings.get(this, "DM_FRAMEGEN"); boolean gen = GameSettings.experimentsUnlocked(this) && !fg.isEmpty() && !fg.equals("off");   // (locked off for now)
+                String fg = GameSettings.get(this, "DM_FRAMEGEN"); boolean gen = GameSettings.frameGenDev(this) && !fg.isEmpty() && !fg.equals("off");   // (locked off for now)
                 String f = GameSettings.get(this, "DM_FPS_TARGET"); int fps = f.equals("60") && GameSettings.has60(this) ? 60 : 30;
                 if (GameSettings.galar(this) && !f.equals("30") && GameSettings.maxRefresh(this) >= 119) fps = 120;   // (Sword / Shield: 40 / 60 in 120 Hz slots, android_main.c)
                 android.view.Display.Mode cur = d.getMode(), best = null;

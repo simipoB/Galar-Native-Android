@@ -1770,7 +1770,7 @@ static void host_start(void) {
     //   follows the hold (hle_nvn.c vstep_tick: 16.67 ms at 60, 33.33 ms at 30), so a phone under 60 plays at the right speed. A saved 60 becomes Dynamic (a fixed
     //   1 / 60 step is what slowed the game); Auto stays 30. DM_UNLOCK_EXPERIMENTS=1 keeps a fixed 60 (development)
     { const char *u = getenv("DM_UNLOCK_EXPERIMENTS"), *ft = getenv("DM_FPS_TARGET");
-      if (display_galar() && !(u && !strcmp(u, "1"))) {
+      if (display_galar() && !(u && !strcmp(u, "1") && ft && !strcmp(ft, "60"))) {   // (12-09: DM_UNLOCK_EXPERIMENTS keeps only an explicit fixed 60; players had it set and stayed at 30)
         // 12-09 (the owner): at most 40 fps by default (Auto and 40), 60 for the phones that hold it (Dynamic / 60). Both in 120 Hz slots on a 120 Hz screen
         //   (DM_DISPLAY_HZ from GameActivity): 40 is 3 refreshes there, even; the step follows the hold, so the game keeps its speed at 60, 40 and 30.
         //   A screen without 120 Hz cannot show 40 evenly: Auto / 40 stay 30 there, Dynamic is 60 / 30 as before
@@ -1816,7 +1816,7 @@ static void host_start(void) {
     //   flicker on a Galaxy S25+, title screen and field. Its default (Auto) is the quirk table's Q_NVN_ASYNC (vk_quirks.h: Adreno, Arm's own driver, PowerVR and
     //   Xclipse since perf-1124 fix 3): hle_nvn.c rq_on
 #if 1   // 12-09 (the owner): frame generation dropped in every game, Legends: Arceus too: on the S25+ its pictures froze or doubled the screen (40-shot bursts, vc176)
-    { const char *u = getenv("DM_UNLOCK_EXPERIMENTS"); if (!(u && !strcmp(u, "1"))) {
+    { const char *u = getenv("DM_FRAMEGEN_DEV"); if (!(u && !strcmp(u, "1"))) {   // (development only: DM_UNLOCK_EXPERIMENTS no longer lifts it, players had it set)
         const char *fg = getenv("DM_FRAMEGEN");
         if (fg && *fg && strcmp(fg, "0") && strcmp(fg, "off"))
             fprintf(stderr, "boot: frame generation is locked off for now (env.txt had DM_FRAMEGEN=%s)\n", fg);
