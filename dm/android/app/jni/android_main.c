@@ -526,6 +526,7 @@ static void window_rate(ANativeWindow *w) {
     if (!w) return;
     const char *e = getenv("DM_FPS_TARGET"); int fps = e ? atoi(e) : 0; float rate = fps >= 60 && fps <= 120 ? (float)fps : 30.0f;
     { int lf = &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 0; if (lf) rate = (float)lf; }   // (the live target, once the game is loaded)
+    { const char *sl = getenv("DM_FPS_SLOTS"); if (sl && atoi(sl) == 120) rate = 120.0f; }   // (Sword / Shield in 120 Hz slots: 60 / 40 / 30 each a whole number of refreshes)
     // frame generation (DM_FRAMEGEN, nvn_vk.c) shows two pictures a game frame: told as 30, Android showed this app only every other one (measured on a Galaxy S25+:
     //   300 of 600 pictures in 10 s, 33.4 ms apart)
     { extern volatile int dm_framegen_mode; int fg = dm_framegen_mode; const char *f = getenv("DM_FRAMEGEN");
@@ -1770,8 +1771,17 @@ static void host_start(void) {
     //   1 / 60 step is what slowed the game); Auto stays 30. DM_UNLOCK_EXPERIMENTS=1 keeps a fixed 60 (development)
     { const char *u = getenv("DM_UNLOCK_EXPERIMENTS"), *ft = getenv("DM_FPS_TARGET");
       if (display_galar() && !(u && !strcmp(u, "1"))) {
-        if (ft && (!strcmp(ft, "dyn") || atoi(ft) >= 60)) { if (strcmp(ft, "dyn")) fprintf(stderr, "boot: frame rate %s for Sword / Shield: Dynamic (60 where the phone holds it, 30 where not)\n", ft); setenv("DM_FPS_TARGET", "dyn", 1); }
-        else { if (ft && *ft && strcmp(ft, "30")) fprintf(stderr, "boot: frame rate is 30 for Sword / Shield (env.txt had DM_FPS_TARGET=%s)\n", ft); unsetenv("DM_FPS_TARGET"); }
+        // 12-09 (the owner): at most 40 fps by default (Auto and 40), 60 for the phones that hold it (Dynamic / 60). Both in 120 Hz slots on a 120 Hz screen
+        //   (DM_DISPLAY_HZ from GameActivity): 40 is 3 refreshes there, even; the step follows the hold, so the game keeps its speed at 60, 40 and 30.
+        //   A screen without 120 Hz cannot show 40 evenly: Auto / 40 stay 30 there, Dynamic is 60 / 30 as before
+        const char *hzl = getenv("DM_DISPLAY_HZ"); int has120 = hzl && strstr(hzl, "120") != NULL;
+        int dyn = ft && (!strcmp(ft, "dyn") || atoi(ft) >= 60), forty = !ft || !*ft || !strcmp(ft, "40");
+        if (dyn || (forty && has120)) {
+            setenv("DM_FPS_TARGET", "dyn", 1); if (has120) setenv("DM_FPS_SLOTS", "120", 1); if (!dyn) setenv("DM_FPS_CAP", "40", 1);
+            fprintf(stderr, "boot: frame rate for Sword / Shield: %s\n", !dyn ? "up to 40 (40 / 30 as the phone holds them, 120 Hz slots)"
+                    : has120 ? "up to 60 (60 / 40 / 30 as the phone holds them, 120 Hz slots)" : "Dynamic (60 where the phone holds it, 30 where not)"); }
+        else { if (forty) fprintf(stderr, "boot: frame rate 30 for Sword / Shield: 40 needs a 120 Hz screen (this one: %s)\n", hzl ? hzl : "not known");
+               else if (ft && *ft && strcmp(ft, "30")) fprintf(stderr, "boot: frame rate is 30 for Sword / Shield (env.txt had DM_FPS_TARGET=%s)\n", ft); unsetenv("DM_FPS_TARGET"); }
         unsetenv("DM_AUTO_FPS"); } }
     { const char *ft = getenv("DM_FPS_TARGET"); if (ft && !strcmp(ft, "dyn")) { setenv("DM_FPS_TARGET", "60", 1); setenv("DM_FPS_DYN", "1", 1); }
       extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, getenv("DM_FPS_DYN") != NULL); }
@@ -1805,7 +1815,7 @@ static void host_start(void) {
     //   Faster rendering is unlocked again (2026-11-13): with the Adreno render passes (#205) and the title screen at the game's own 30 (#159) it held a solid 30 with no
     //   flicker on a Galaxy S25+, title screen and field. Its default (Auto) is the quirk table's Q_NVN_ASYNC (vk_quirks.h: Adreno, Arm's own driver, PowerVR and
     //   Xclipse since perf-1124 fix 3): hle_nvn.c rq_on
-#if !DM_PORT_ARCEUS   // (Legends: Arceus keeps frame generation: its releases offer it, at the game's own rate)
+#if 1   // 12-09 (the owner): frame generation dropped in every game, Legends: Arceus too: on the S25+ its pictures froze or doubled the screen (40-shot bursts, vc176)
     { const char *u = getenv("DM_UNLOCK_EXPERIMENTS"); if (!(u && !strcmp(u, "1"))) {
         const char *fg = getenv("DM_FRAMEGEN");
         if (fg && *fg && strcmp(fg, "0") && strcmp(fg, "off"))
