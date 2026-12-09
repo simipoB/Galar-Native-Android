@@ -385,9 +385,10 @@ public final class GameMenu {
             note(a, GameSettings.arceus(a) || GameSettings.paldea(a) ? t(a, "Left: Auto, the game's own resolution. Lower: cooler and faster, the 3D softer; text and menus stay sharp.")
                                            : t(a, "Left: Auto, what the Graphics setting gives, lowered by itself when the phone is hot. Lower: cooler and faster, the 3D softer; text and menus stay sharp."));
         }
-        if (GameSettings.has60(a) && GameSettings.galar(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: 30 fps") },
+        if (GameSettings.has60(a) && GameSettings.galar(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: up to 40 fps (30 on a screen without 120 Hz)") },
             { "30", "30 fps", t(a, "30 fps, as the game is made") },
-            { "dyn", t(a, "Dynamic"), t(a, "Dynamic: 60 where the phone can, 30 where it cannot; game speed stays right") } });   // (no fixed 60: it slowed the game on phones under 60)
+            { "40", "40 fps", t(a, "Up to 40 fps: 40 where the phone holds it, 30 where not; game speed stays right (needs a 120 Hz screen)") },
+            { "dyn", "60 fps", t(a, "Up to 60 fps: 60 / 40 / 30 as the phone holds them; game speed stays right") } });   // (no fixed 60: it slowed the game on phones under 60)   // (no fixed 60: it slowed the game on phones under 60)
         else if (GameSettings.has60(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: this phone gets %s fps", GameSettings.arceus(a) ? "30" : p[5]) },
             { "30", "30 fps", t(a, "30 fps, as the game is made") }, { "60", "60 fps", GameSettings.paldea(a) ? t(a, "Up to 60 fps: smoother where the phone can, the game keeps its real speed")
                                                                                                : t(a, "60 fps: smoother; drops to 720p when needed to hold 60 (with Graphics on Auto or Adaptive)") },

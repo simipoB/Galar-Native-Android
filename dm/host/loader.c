@@ -1202,6 +1202,8 @@ void dm_fps_scene_file(const char *path) {   // hle_fs.c h_fs_OpenFile
     if (crowd && c30 && !__atomic_exchange_n(&g_fp_native, 1, __ATOMIC_RELAXED)) LOG("frame rate: the stadium crowd is loading (%s): the game's own 30 until a field area", path);
     if (zone && __atomic_exchange_n(&g_fp_native, 0, __ATOMIC_RELAXED)) LOG("frame rate: a field area loads (%s)", path);
 }
+// the host's slot rate for the step controller (hle_nvn.c vstep_tick): 120 Hz slots on a 120 Hz screen (android_main.c DM_FPS_SLOTS=120: 60 / 40 / 30 shown evenly), else the patch's rate
+static int fp_slot_hz(int fps) { const char *e = getenv("DM_FPS_SLOTS"); return fps == 60 && e && atoi(e) == 120 ? 120 : fps; }
 static int fp_write(int patched) {
     long pg = sysconf(_SC_PAGESIZE); if (pg <= 0) pg = 4096;
     uint8_t *page = (uint8_t *)((uintptr_t)g_fp.itv & ~(uintptr_t)(pg - 1));
@@ -1212,7 +1214,7 @@ static int fp_write(int patched) {
     __builtin___clear_cache((char *)g_fp.itv, (char *)g_fp.itv + 4);
     if (!patched) dm_step_word = NULL;   // (the host stops feeding the step before the game's own value goes back)
     dm_guest_write_prepare(g_fp.dt, 4); __atomic_store_n((uint32_t *)g_fp.dt, patched ? g_fp.wd : g_fp.owd, __ATOMIC_RELAXED);
-    if (patched) { dm_step_hz = g_fp.fps; dm_step_word = g_fp.dt; }
+    if (patched) { dm_step_hz = fp_slot_hz(g_fp.fps); dm_step_word = g_fp.dt; }
     g_fp.patched = patched; return 1;
 }
 // Each present (hle_nvn.c, the present thread, before the step is decided): the patch in or out as asked
@@ -1252,7 +1254,7 @@ static int fps_patch(module_t *m, uint64_t lim, int64_t p0, int64_t p1) {
             m->name, FPS_SITES[si].game, g_fp.want);
         return 2; } }
     memcpy(m->base + itv, &wi, 4); memcpy(m->base + dt, &wd, 4);
-    dm_step_hz = fps; dm_step_word = m->base + dt;
+    dm_step_hz = fp_slot_hz(fps); dm_step_word = m->base + dt;
     if (fps == 60 && live) __atomic_store_n(&dm_fps_live, want == 60 ? 60 : 30, __ATOMIC_RELAXED);
     LOG("%s: %d fps patch for %s (present interval 1 at +%#llx, step %.2f ms at +%#llx, then paced by the host)%s", m->name, fps, FPS_SITES[si].game, (unsigned long long)itv, wd / 1e6,
         (unsigned long long)dt, dm_fps_live ? (want == 60 ? "; live frame rate, now 60 (the menu switches 30 / 60 at once)" : "; live frame rate, now 30 (the menu switches 30 / 60 at once)") : "");
