@@ -174,6 +174,7 @@ public final class GameActivity extends NativeActivity implements InputManager.I
             if (perfH == null) perfH = new android.os.Handler(android.os.Looper.getMainLooper());
             perfH.post(new Runnable() { public void run() {
                 if (!perfOn) return;
+                if (shooting) { perfH.postDelayed(this, 300); return; }   // (a clean screenshot is being taken: shot)
                 String line = perfLine(); t.setText(line);
                 int drawn = 0;
                 try { android.graphics.Bitmap b = perfBitmap(line); byte[] px = new byte[b.getByteCount()]; b.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(px));
@@ -185,6 +186,35 @@ public final class GameActivity extends NativeActivity implements InputManager.I
                     android.view.View root = getWindow().getDecorView();
                     try { perf.showAtLocation(root, android.view.Gravity.TOP | android.view.Gravity.START, 16, 16); } catch (RuntimeException e) { perf = null; } }
                 perfH.postDelayed(this, 1000); } });
+        });
+    }
+    // A clean screenshot (the menu's Quick page): the touch controls and the performance line left out for a moment, then the window's picture as the game drew it,
+    //   saved to Pictures/<the app's name> (MediaStore: no permission). Only the game's own picture: what Android draws over it (the status bar) is not in the window
+    private static native void nativeShotPrep();   // android_main.c → touch_ui_hide
+    private volatile boolean shooting;
+    void shot() {
+        runOnUiThread(() -> {
+            shooting = true; try { nativeShotPrep(); if (perfOn) nativePerfText(null, 0, 0, 0, 0); } catch (UnsatisfiedLinkError e) { }
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                android.view.View v = getWindow().getDecorView(); int w = v.getWidth(), h = v.getHeight();
+                if (w <= 0 || h <= 0) { shooting = false; return; }
+                android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+                android.view.PixelCopy.request(getWindow(), b, r -> {
+                    shooting = false;
+                    if (r != android.view.PixelCopy.SUCCESS) { android.widget.Toast.makeText(this, T.t(this, "Screenshot failed (%d)", r), android.widget.Toast.LENGTH_SHORT).show(); b.recycle(); return; }
+                    new Thread(() -> {
+                        String name = "Screenshot_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(new java.util.Date()) + ".png"; boolean ok = false;
+                        try { android.content.ContentValues cv = new android.content.ContentValues();
+                              cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name); cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+                              cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/" + getApplicationInfo().loadLabel(getPackageManager()));
+                              android.net.Uri u = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                              if (u != null) try (java.io.OutputStream o = getContentResolver().openOutputStream(u)) { ok = o != null && b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); } }
+                        catch (Exception e) { ok = false; }
+                        b.recycle(); final boolean done = ok;
+                        runOnUiThread(() -> android.widget.Toast.makeText(this, done ? T.t(this, "Screenshot saved to Pictures") : T.t(this, "Screenshot could not be saved"), android.widget.Toast.LENGTH_SHORT).show());
+                    }).start();
+                }, new android.os.Handler(android.os.Looper.getMainLooper()));
+            }, 400);   // (the menu gone and a few frames drawn without the controls)
         });
     }
     // the line as the popup shows it (11 sp white with a shadow, on 40 % black, 12 x 4 px padding), premultiplied RGBA (ARGB_8888's bytes in memory)

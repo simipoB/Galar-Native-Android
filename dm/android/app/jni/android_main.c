@@ -2486,6 +2486,7 @@ __attribute__((weak)) void nvn_vk_cache_save(void);
 __attribute__((weak)) void nvn_vk_heap_alive(void);   // nvn_vk.c: the dma-buf heap route lived to the background, so its crash marker goes
 __attribute__((weak)) void nvn_vk_window_term(void);   // releases the swapchain while the window still exists (nvn_vk.c)   // the pipeline cache file (nvn_vk.c), written when the app goes to the background
 static _Atomic int g_call_paused;
+JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeShotPrep(JNIEnv *env, jclass c) { (void)env; (void)c; touch_ui_hide(); }   // (a clean screenshot: GameActivity.java shot)
 JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeCallPause(JNIEnv *env, jclass c, jboolean on) {   // GameActivity.java callPoll: a call pauses the game and its sound
     (void)env; (void)c; if (!g_started || atomic_exchange(&g_call_paused, on ? 1 : 0) == (on ? 1 : 0)) return;
     fprintf(stderr, "call: %s\n", on ? "the game paused" : "the game goes on");

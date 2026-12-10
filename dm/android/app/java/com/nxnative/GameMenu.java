@@ -805,6 +805,7 @@ public final class GameMenu {
             if (lobby) { LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, t(a, "Reroll den"), true, () -> { boolean ok = false; try { ok = nativeDenReroll(); } catch (UnsatisfiedLinkError e) { }
                 if (ok) { if (dlg != null) dlg.dismiss(); } else say(t(a, "Not in a den lobby: Invite Others at a Max Raid Den first")); }); }
             else if (GameSettings.get(a, "DM_LDN").isEmpty()) { LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, t(a, "Local play: Solo"), false, () -> { set(a, "DM_LDN", "solo"); redraw(); }); } }
+        if (a instanceof GameActivity) action(a, t(a, "Take a screenshot"), t(a, "The game's picture without the touch controls or the performance line, saved to Pictures"), () -> { if (dlg != null) dlg.dismiss(); ((GameActivity) a).shot(); });
         action(a, t(a, "Frame rate and resolution"), t(a, "Performance"), () -> go("perf"));
         action(a, t(a, "Save backups"), t(a, "A copy of your save from each of the last 8 starts that played"), () -> go("backups"));
     }
