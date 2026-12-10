@@ -47,9 +47,11 @@ import java.util.zip.ZipOutputStream;
 public final class GameMenu {
     private GameMenu() { }
     private static native boolean nativeSetting(String key, String value);
+    static void live(String key, String value) { try { nativeSetting(key, value); } catch (UnsatisfiedLinkError e) { } }   // a setting for this session only (GameActivity: low battery)
     private static native void nativeEditTouch();
     private static native boolean nativeDenLobby();   // android_main.c → hle_ldn.c: in a solo den lobby
-    private static native boolean nativeDenReroll();   // the one-tap den reroll (dm_den_reroll)
+    private static native boolean nativeDenReroll();
+    private static native int nativeQuick(int what, int set);   // android_main.c: 0 turbo, 1 auto egg-walk; set -1 reads, 0 / 1 sets; returns the state   // the one-tap den reroll (dm_den_reroll)
     private static native String nativeLsfgImport(byte[] dll, String dir);
     private static native byte[] nativeCheatInfo();   // android_main.c → cheats.c dm_cheats_info
     private static native String nativeFramegenNote();   // android_main.c: "" making pictures (or off), "paused:<fps>", "slow:<ms>", "cost:<fps>", "off"
@@ -82,8 +84,8 @@ public final class GameMenu {
 
     // ---------- the panel ----------
     private static Dialog dlg; private static Activity act; private static LinearLayout rail, body; private static ScrollView scroll; private static TextView status;
-    private static String page = "display"; private static final Set<String> RESTART = new HashSet<>();   // settings changed that apply from the next start
-    private static final String[][] TABS = { { "display", "Display" }, { "perf", "Performance" }, { "controls", "Controls" }, { "mods", "Mods" }, { "cheats", "Cheats" }, { "saves", "Saves" },
+    private static String page = "quick"; private static final Set<String> RESTART = new HashSet<>();   // settings changed that apply from the next start
+    private static final String[][] TABS = { { "quick", "Quick" }, { "display", "Display" }, { "perf", "Performance" }, { "controls", "Controls" }, { "mods", "Mods" }, { "cheats", "Cheats" }, { "saves", "Saves" },
                                              { "online", "Online" }, { "system", "System" }, { "about", "About" } };
 
     // android_main.c: what 0 = the menu, 1 = the controller buttons
@@ -92,6 +94,7 @@ public final class GameMenu {
     private static void open(Activity a, String start) {
         if (dlg != null && dlg.isShowing()) { if (start != null) go(start); return; }
         act = a; if (start != null) page = start; else if (page.equals("remap") || page.equals("driver") || page.equals("order")) page = "display";
+        if (page.equals("quick") && !GameSettings.galar(a)) page = "display";   // (the Quick page: Sword / Shield's helpers)
         Dialog d = new Dialog(a); d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         int sw = a.getResources().getDisplayMetrics().widthPixels, sh = a.getResources().getDisplayMetrics().heightPixels;
         LinearLayout panel = new LinearLayout(a); panel.setOrientation(LinearLayout.VERTICAL);
@@ -133,8 +136,9 @@ public final class GameMenu {
     private static void go(String p) {
         page = p; Activity a = act; if (a == null || body == null) return;
         rail.removeAllViews();
-        String top = p.equals("remap") ? "controls" : p.equals("driver") ? "system" : p.equals("order") ? "mods" : p.equals("cheatadd") ? "cheats" : p;
+        String top = p.equals("remap") ? "controls" : p.equals("backups") ? "saves" : p.equals("driver") ? "system" : p.equals("order") ? "mods" : p.equals("cheatadd") ? "cheats" : p;
         for (String[] tb : TABS) {
+            if (tb[0].equals("quick") && !GameSettings.galar(a)) continue;
             boolean on = tb[0].equals(top);
             TextView r = text(a, t(a, tb[1]), 15, on ? TEXT : SUB, on); r.setPadding(dp(a, 14), dp(a, 11), dp(a, 10), dp(a, 11));
             r.setBackground(on ? round((accent(a) & 0x00FFFFFF) | 0x38000000, dp(a, 12), 0, 0) : null);
@@ -143,6 +147,7 @@ public final class GameMenu {
         }
         body.removeAllViews();
         switch (p) {
+            case "quick": quick(a); break;
             case "display": display(a); break;
             case "perf": perf(a); break;
             case "controls": controls(a); break;
@@ -152,6 +157,7 @@ public final class GameMenu {
             case "cheats": cheats(a); break;
             case "cheatadd": cheatAdd(a); break;
             case "saves": saves(a); break;
+            case "backups": backups(a); break;
             case "online": online(a); break;
             case "driver": driver(a); break;
             case "about": about(a); break;
@@ -676,9 +682,31 @@ public final class GameMenu {
         action(a, t(a, "Export save data"), t(a, "Save in the game first: the export is the last save the game wrote."),
                () -> pick(a, Intent.ACTION_CREATE_DOCUMENT, GameSettings.saveZipName(a), REQ_EXPORT));
         action(a, t(a, "Import save data"), t(a, "Your current save is kept as a backup."), () -> pick(a, Intent.ACTION_OPEN_DOCUMENT, null, REQ_IMPORT));
+        action(a, t(a, "Save backups"), t(a, "A copy of your save from each of the last 8 starts that played"), () -> go("backups"));
         // where the save lives (android_main.c save_place, Arceus-Native-Android#8): Documents for a sync tool; copied over at the next start, the earlier save there kept as a backup
         choice(a, "DM_SAVE_SHARED", t(a, "Save folder"), new String[][] { { "", t(a, "App folder"), t(a, "App folder: Android/data, as before") },
             { "1", t(a, "Documents"), t(a, "Documents/%s/%s/save, for sync tools such as Syncthing. Your save is copied there at the next start; anything already there is kept as a backup. Needs All files access", GameSettings.docsDir(a), GameSettings.game(a)[0].toUpperCase(java.util.Locale.ROOT)) } });
+    }
+    // Save backups (android_main.c save_auto_backup): <player>/save.auto-<date>, newest first. Putting one back copies it to save_import, which the next start installs
+    //   with the current save kept as save.before-import-* (as an import); then Restart
+    private static void backups(Activity a) {
+        heading(a, t(a, "Save backups"));
+        note(a, t(a, "A copy of your save is made each time the game starts after you played. Put one back and the game uses it from the next start; your current save is kept as a backup too."));
+        File root = GameSettings.saveRoot(a); File[] k = root.listFiles((d, n) -> n.startsWith("save.auto-"));
+        if (k == null || k.length == 0) { note(a, t(a, "No backups yet: the first is made at the next start.")); return; }
+        java.util.Arrays.sort(k, (x, y) -> y.getName().compareTo(x.getName()));
+        for (File b : k) {
+            String n = b.getName().substring(10), when = n.length() >= 15 ? n.substring(0, 4) + "-" + n.substring(4, 6) + "-" + n.substring(6, 8) + " " + n.substring(9, 11) + ":" + n.substring(11, 13) : n;
+            action(a, when, t(a, "Put this save back"), () -> confirm(a, t(a, "Use the save from %s? It replaces your current save from the next start (the current one is kept as a backup).", when), t(a, "Use it"), () -> {
+                File imp = new File(root, "save_import"); Profiles.deleteTree(imp);
+                try { copyTree(b, imp); } catch (java.io.IOException e) { Profiles.deleteTree(imp); say(t(a, "Could not copy the backup: %s", e.getMessage())); return; }
+                say(t(a, "The save from %s is used from the next start. Restart the game (System) to load it now.", when)); }));
+        }
+    }
+    private static void copyTree(File from, File to) throws java.io.IOException {
+        if (from.isDirectory()) { if (!to.mkdirs() && !to.isDirectory()) throw new java.io.IOException("could not make " + to.getName());
+            File[] k = from.listFiles(); if (k != null) for (File f : k) copyTree(f, new File(to, f.getName())); return; }
+        try (java.io.InputStream i = new java.io.FileInputStream(from); java.io.OutputStream o = new java.io.FileOutputStream(to)) { byte[] b = new byte[65536]; int n; while ((n = i.read(b)) > 0) o.write(b, 0, n); }
     }
     // Online room (hle_relay.c, dm/server): local play with players elsewhere through a room server someone hosts (their own Railway service, or any PC); everyone enters the
     // same server address and room code. Applies from the next start; mods stay off for local play, as on Wi-Fi
@@ -755,6 +783,26 @@ public final class GameMenu {
         if (!AppUpdater.busy()) button(a, row, t(a, "Check for updates"), false, () -> AppUpdater.check(a, true));
         boolean auto = AppUpdater.auto(a);
         button(a, c, auto ? t(a, "Look for updates when the app starts: on") : t(a, "Look for updates when the app starts: off"), false, () -> { AppUpdater.setAuto(a, !auto); redraw(); });
+    }
+    // Quick (Sword / Shield): the helpers a player reaches for while playing, at the top of the menu. Turbo and the egg-walk are off at every start
+    private static int quickState(int what, int set) { try { return nativeQuick(what, set); } catch (UnsatisfiedLinkError e) { return -1; } }
+    private static void quick(Activity a) {
+        heading(a, t(a, "Quick"));
+        int turbo = quickState(0, -1), egg = quickState(1, -1);
+        if (turbo >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Turbo"), turbo == 1 ? t(a, "On") : t(a, "Off"));
+            c.addView(text(a, t(a, "The game runs faster: 2x where the phone holds 60 fps, 1.5x at 30. For eggs, cycling and long text. − and ZR on a controller."), 13, SUB, false));
+            LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, turbo == 1 ? t(a, "Turn off") : t(a, "Turn on"), turbo != 1, () -> { quickState(0, turbo == 1 ? 0 : 1); redraw(); }); }
+        if (egg >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Auto egg-walk"), egg == 1 ? t(a, "On") : t(a, "Off"));
+            c.addView(text(a, t(a, "Get on the bike in an open spot, then turn it on: the player rides in circles and every egg in the party hatches (nicknames skipped). Any button stops it. − and ZL on a controller. Works well with Turbo."), 13, SUB, false));
+            LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, egg == 1 ? t(a, "Stop") : t(a, "Start"), egg != 1, () -> { quickState(1, egg == 1 ? 0 : 1); if (egg != 1 && dlg != null) dlg.dismiss(); else redraw(); }); }
+        boolean lobby = false; try { lobby = nativeDenLobby(); } catch (UnsatisfiedLinkError e) { }
+        { LinearLayout c = card(a); titleRow(a, c, t(a, "Reroll den"), lobby ? t(a, "In a den lobby") : "");
+            c.addView(text(a, t(a, "At a Max Raid Den: Invite Others (Local play on Solo), then Reroll den: a day on, out of the lobby and back to the den with a new Pokémon. − and R on a controller."), 13, SUB, false));
+            if (lobby) { LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, t(a, "Reroll den"), true, () -> { boolean ok = false; try { ok = nativeDenReroll(); } catch (UnsatisfiedLinkError e) { }
+                if (ok) { if (dlg != null) dlg.dismiss(); } else say(t(a, "Not in a den lobby: Invite Others at a Max Raid Den first")); }); }
+            else if (GameSettings.get(a, "DM_LDN").isEmpty()) { LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, t(a, "Local play: Solo"), false, () -> { set(a, "DM_LDN", "solo"); redraw(); }); } }
+        action(a, t(a, "Frame rate and resolution"), t(a, "Performance"), () -> go("perf"));
+        action(a, t(a, "Save backups"), t(a, "A copy of your save from each of the last 8 starts that played"), () -> go("backups"));
     }
     // Den skip (hle_time.c, hle_ldn.c): the game's clock moved on a day at a time, steady clock untouched (the idea: DaKaufeeBoii's fork, GPL-3.0). Live
     private static long rtcOffset(Activity a) { try { String v = GameSettings.get(a, "DM_RTC_OFFSET"); return v.isEmpty() ? 0 : Long.parseLong(v); } catch (NumberFormatException e) { return 0; } }

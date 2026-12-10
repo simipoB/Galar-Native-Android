@@ -681,6 +681,9 @@ static void fstep_tick(const win_t *o) {
 }
 // A frame that keeps its slot is held 1 slot and the game steps 1 slot; when frames run late the hold steps up (60 → 30 → 20 fps at 60) and the game steps as many slots
 static nvn_fstep g_vs;   // present thread only
+// Turbo (the in-game menu's Quick page, − and ZR on a controller; off at every start): the game's step doubled, so the world runs twice as fast at the same frame rate, and
+//   frames tried at 60 even under a locked 30. The step stays at most 50 ms (the #232 cap: longer steps let the player through walls), so at 30 fps turbo is 1.5x
+_Atomic int dm_turbo;
 _Atomic int dm_fps_dyn;   // frame rate Dynamic: the game step follows the hold (android_main.c sets it at start and when the menu changes the frame rate)
 static void vstep_tick(const win_t *o) {
     static uint64_t prev, held[FSTEP_SLOTS_MAX + 1]; static int nlog;
@@ -697,7 +700,7 @@ static void vstep_tick(const win_t *o) {
     // at most 2 slots: 30 fps is the floor, 60 when frames fit (a 3-slot hold, 20 fps, swung the picture between 20 and 60). The live target 30 holds every frame 2
     // 120 Hz slots (Sword / Shield on a 120 Hz screen, 12-09: at most 40 fps by default, 60 for the phones that hold it): 2 / 3 / 4 slots = 60 / 40 / 30, each shown
     //   evenly on the 120 Hz display; the step follows the hold (Dynamic), so the world keeps its real speed at each
-    int s120 = dm_step_hz == 120, kmin = s120 ? (live_fps() == 30 ? 4 : fps_cap40() ? 3 : 2) : live_fps() == 30 ? 2 : 1, kmax = s120 ? 4 : 2;
+    int turbo = atomic_load(&dm_turbo), s120 = dm_step_hz == 120, kmin = turbo ? (s120 ? 2 : 1) : s120 ? (live_fps() == 30 ? 4 : fps_cap40() ? 3 : 2) : live_fps() == 30 ? 2 : 1, kmax = s120 ? 4 : 2;
     int k0 = g_vs.k, n = nvn_fstep_next(&g_vs, shown, cost, kmin, kmax, 0);
     // The game's step: the 60 FPS mod's (Fl4sh's pchtxt for Sword / Shield 1.3.2, loader.c fps_patch), and nothing else: the interval-2 entry of the game's
     //   frame-time table holds one constant step, 1 / fps (16.67 ms; 33.33 ms while the live rate is 30), written when it changes; the rest of the table stays
@@ -709,9 +712,11 @@ static void vstep_tick(const win_t *o) {
     //   so the step does not swing between frames (the pose swing of the real-time step, #190)
     int mult = s120 ? (live_fps() == 30 ? 4 : atomic_load(&dm_fps_dyn) && g_vs.k >= 2 && g_vs.k <= 4 ? g_vs.k : 2)
                     : live_fps() == 30 && dm_step_hz == 60 ? 2 : atomic_load(&dm_fps_dyn) && dm_step_hz == 60 && g_vs.k >= 1 && g_vs.k <= 2 ? g_vs.k : 1;
+    if (turbo) mult = g_vs.k >= 1 && g_vs.k <= 4 ? g_vs.k : 1;   // (turbo: the step follows the hold, then doubles)
     uint32_t ns = (uint32_t)((1000000000ull * (uint64_t)mult + (uint64_t)dm_step_hz - 1) / (uint64_t)dm_step_hz);
+    if (turbo) { ns *= 2; if (ns > 50000000u) ns = 50000000u; }
     { static uint32_t last; if (ns != last) { dm_guest_write_prepare(dm_step_word, 4); __atomic_store_n((uint32_t *)dm_step_word, ns, __ATOMIC_RELAXED); last = ns;
-          LOG("[nvn] game step: %.2f ms a frame%s", ns / 1e6, atomic_load(&dm_fps_dyn) ? " (Dynamic: the step follows the hold)" : ", as the 60 FPS mod"); } }
+          LOG("[nvn] game step: %.2f ms a frame%s", ns / 1e6, turbo ? " (turbo)" : atomic_load(&dm_fps_dyn) ? " (Dynamic: the step follows the hold)" : ", as the 60 FPS mod"); } }
     atomic_store(&g_fs_k, g_vs.k); held[g_vs.k]++;
     if (k0 && g_vs.k != k0 && nlog < 40) LOG("[nvn] frame step: hold %d → %d slots of %.2f ms at present %llu (cost %.2f slots, GPU %.2f)%s", k0, g_vs.k, v / 1e6,
                                              (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : "");

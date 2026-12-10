@@ -157,6 +157,19 @@ static uint32_t connected_id(void) {
 uint32_t hle_hid_connected_npad(void) { return connected_id(); }   // nfp's NFC device sits on this controller (hle_sdk16.c)
 static uint32_t style_of(uint32_t id) { return id != connected_id() ? 0 : id == NPAD_HANDHELD ? STYLE_HANDHELD : STYLE_FULLKEY; }
 static int32_t ax(uint64_t v, int i) { return (int16_t)(v >> (16 * i)); }
+// Auto egg-walk (the in-game menu's Quick page, − and ZL on a controller; Sword / Shield): on the bike, the left stick turned round and round so the player rides in
+//   circles, and B tapped every 1.5 s, which moves the hatching text on and answers No to the nickname question, so every egg in the party hatches in turn. Any button
+//   or stick the player uses stops it, and it stops by itself after an hour
+_Atomic int dm_eggwalk; static _Atomic uint64_t g_egg_t0;
+void dm_eggwalk_set(int on) { if (on) atomic_store(&g_egg_t0, now_ns()); if (atomic_exchange(&dm_eggwalk, on) != on) LOG("[egg] auto egg-walk %s", on ? "on" : "off"); }
+static void eggwalk(uint64_t user_b, int32_t *lx, int32_t *ly, uint64_t *b) {
+    if (!atomic_load(&dm_eggwalk)) return;
+    uint64_t t = now_ns() - atomic_load(&g_egg_t0);
+    if (t > 500000000ull && ((user_b & 0xffff) || *lx < -STICK_THRESH || *lx > STICK_THRESH || *ly < -STICK_THRESH || *ly > STICK_THRESH)) { dm_eggwalk_set(0); return; }   // (0.5 s grace: the combo's own release)
+    if (t > 3600ull * 1000000000ull) { dm_eggwalk_set(0); return; }
+    double a = (double)(t % 1600000000ull) / 1.6e9 * 6.283185307; *lx = (int32_t)(cos(a) * 32767); *ly = (int32_t)(sin(a) * 32767);   // a turn every 1.6 s
+    if (t % 1500000000ull < 120000000ull) *b |= 1u << 1;   // B
+}
 static int32_t pick(int32_t a, int32_t b) { return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b; }   // whichever of the two paths is deflected more
 
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
@@ -172,6 +185,7 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     if (now_ns() < atomic_load(&g_auto_until) || dm_guest_frame() < atomic_load(&g_auto_frame)) b |= atomic_load(&g_auto_btn);
     uint64_t k = atomic_load(&g_axes), p = atomic_load(&g_pad_axes);
     s->lx = pick(ax(k, 0), ax(p, 0)); s->ly = pick(ax(k, 1), ax(p, 1)); s->rx = pick(ax(k, 2), ax(p, 2)); s->ry = pick(ax(k, 3), ax(p, 3));
+    eggwalk(atomic_load(&g_btn) | atomic_load(&g_pad_btn), &s->lx, &s->ly, &b);
     { int gm = gyro_mode(); if (gm && (gm == 2 || (b & (1u << 8))) && now_ns() - atomic_load(&g_gyro_t) < 100000000ull) {   // (bit 8: ZL)
         uint64_t g = atomic_load(&g_gyro); int32_t x = s->rx + ax(g, 2), y = s->ry + ax(g, 3);
         s->rx = x > 32767 ? 32767 : x < -32767 ? -32767 : x; s->ry = y > 32767 ? 32767 : y < -32767 ? -32767 : y; } }

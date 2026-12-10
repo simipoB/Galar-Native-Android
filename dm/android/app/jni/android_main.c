@@ -200,10 +200,24 @@ static int pad_slot(int32_t dev) {
     return NPAD - 1;
 }
 static int32_t strongest(int32_t a, int32_t b) { return abs(b) > abs(a) ? b : a; }
+// − with another button on a controller (Sword / Shield's helpers): − and R the den reroll (in a solo den lobby), − and ZR turbo on / off, − and ZL the auto egg-walk
+//   on / off. Once per press; the −-hold timers are stopped so a combo never also opens a menu
+static int g_combo_fired; void front_note(const char *key);
+int dm_ldn_solo_lobby(void) __attribute__((weak)); int dm_den_reroll(int delay_ms) __attribute__((weak));   // hle_ldn.c
+extern _Atomic int dm_turbo __attribute__((weak)); extern _Atomic int dm_eggwalk __attribute__((weak)); void dm_eggwalk_set(int on) __attribute__((weak));
+static int display_galar(void);
+static void pad_combo(uint64_t b) {
+    if (g_combo_fired || !display_galar()) return;
+    if (b & DM_BTN_R) { if (dm_den_reroll && dm_ldn_solo_lobby && dm_ldn_solo_lobby() && dm_den_reroll(300)) { front_note("den-reroll"); fprintf(stderr, "[den] reroll: − and R\n"); } g_combo_fired = 1; }
+    else if (b & DM_BTN_ZR) { if (&dm_turbo) { int on = !atomic_load(&dm_turbo); atomic_store(&dm_turbo, on); front_note(on ? "turbo-on" : "turbo-off"); fprintf(stderr, "turbo: %s (− and ZR)\n", on ? "on" : "off"); } g_combo_fired = 1; }
+    else if (b & DM_BTN_ZL) { if (dm_eggwalk_set) { int on = !atomic_load(&dm_eggwalk); dm_eggwalk_set(on); front_note(on ? "egg-on" : "egg-off"); } g_combo_fired = 1; }
+}
 static void pads_merge(void) {
     g_pad_btn = 0; g_pad_lx = g_pad_ly = g_pad_rx = g_pad_ry = 0;
     for (int i = 0; i < NPAD; i++) if (g_pads[i].dev) { g_pad_btn |= g_pads[i].btn | g_pads[i].hat;
         g_pad_lx = strongest(g_pad_lx, g_pads[i].lx); g_pad_ly = strongest(g_pad_ly, g_pads[i].ly); g_pad_rx = strongest(g_pad_rx, g_pads[i].rx); g_pad_ry = strongest(g_pad_ry, g_pads[i].ry); }
+    if (g_pad_btn & DM_BTN_MINUS) pad_combo(g_pad_btn); else g_combo_fired = 0;
+    if (g_combo_fired) g_pad_btn &= ~(DM_BTN_MINUS | DM_BTN_R | DM_BTN_ZL | DM_BTN_ZR);   // (a combo's buttons do not reach the game until − is let go)
     dm_pad_set(g_pad_btn, g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry);
 }
 // Controller buttons: an Android key code → Switch buttons table, made once. DM_PAD_LAYOUT=position (default) maps the face buttons by place, the bottom button of an
@@ -394,6 +408,12 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
     return now ? JNI_TRUE : JNI_FALSE;
 }
 int dm_ldn_solo_lobby(void) __attribute__((weak)); int dm_den_reroll(int delay_ms) __attribute__((weak));   // hle_ldn.c: the one-tap den reroll
+JNIEXPORT jint JNICALL Java_com_nxnative_GameMenu_nativeQuick(JNIEnv *env, jclass c, jint what, jint set) {   // the Quick page: 0 turbo (nvn_frame.c), 1 auto egg-walk (hle_hid.c)
+    (void)env; (void)c;
+    if (what == 0) { if (!&dm_turbo) return -1; if (set >= 0) { atomic_store(&dm_turbo, set ? 1 : 0); fprintf(stderr, "turbo: %s (menu)\n", set ? "on" : "off"); } return atomic_load(&dm_turbo); }
+    if (what == 1) { if (!dm_eggwalk_set) return -1; if (set >= 0) dm_eggwalk_set(set ? 1 : 0); return atomic_load(&dm_eggwalk); }
+    return -1;
+}
 JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeDenLobby(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_ldn_solo_lobby && dm_ldn_solo_lobby() ? JNI_TRUE : JNI_FALSE; }
 JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeDenReroll(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_den_reroll && dm_den_reroll(600) ? JNI_TRUE : JNI_FALSE; }   // (600 ms: the menu gone)
 JNIEXPORT void JNICALL Java_com_nxnative_GameMenu_nativeEditTouch(JNIEnv *env, jclass c) { (void)env; (void)c; touch_ui_edit(); }   // "Move the touch controls"
@@ -426,7 +446,7 @@ JNIEXPORT jint JNICALL Java_com_nxnative_GameActivity_nativePerfText(JNIEnv *env
 }
 static void *minus_hold_main(void *p) {
     int seq = (int)(intptr_t)p; usleep(3000000);
-    if (atomic_load(&g_minus_held) && atomic_load(&g_minus_seq) == seq) front_open_menu(1);
+    if (atomic_load(&g_minus_held) && atomic_load(&g_minus_seq) == seq && !g_combo_fired) front_open_menu(1);   // (not after a − combo: pad_combo)
     return NULL;
 }
 static uint64_t g_touch_btn; static int32_t g_touch_s[4];
@@ -462,9 +482,6 @@ static int32_t on_input(struct android_app *app, AInputEvent *e) {
                 pthread_t th; if (!pthread_create(&th, NULL, combo_hold_main, (void *)(intptr_t)seq)) pthread_detach(th); }
             else if (!both) atomic_store(&g_combo_held, 0);
         }
-        if ((b & (DM_BTN_MINUS | DM_BTN_R)) && AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0 &&   // − and R: the den reroll, in a solo den lobby
-            (g_pads[k].btn & (DM_BTN_MINUS | DM_BTN_R)) == (DM_BTN_MINUS | DM_BTN_R) && dm_den_reroll && dm_ldn_solo_lobby && dm_ldn_solo_lobby()) {
-            g_pads[k].btn &= ~(DM_BTN_MINUS | DM_BTN_R); atomic_fetch_add(&g_minus_seq, 1); pads_merge(); dm_den_reroll(250); fprintf(stderr, "[den] reroll: − and R\n"); return 1; }
         touch_ui_hide(); pads_merge(); return 1;
     }
     if (type == AINPUT_EVENT_TYPE_MOTION && (src & (AINPUT_SOURCE_JOYSTICK | AINPUT_SOURCE_GAMEPAD))) {
@@ -1091,6 +1108,37 @@ static void move_aside(const char *p) {   // an existing save folder becomes sav
     char b[1400]; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
     snprintf(b, sizeof b, "%s.backup-%04d%02d%02d-%02d%02d%02d", p, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     if (rename(p, b)) fprintf(stderr, "boot: [RED] save folder: could not keep %s as a backup (errno %d)\n", p, errno); else fprintf(stderr, "boot: save folder: the earlier save there kept as %s\n", b);
+}
+// Rolling save backups: at each start, before the game mounts its save, a copy as <player>/save.auto-<date>, the newest 8 kept (the menu's Saves → Save backups puts
+//   one back through save_import at the next start). None when nothing in the save changed since the newest copy, so starts without play add nothing
+static time_t tree_newest(const char *p) {
+    struct stat st; if (lstat(p, &st)) return 0; time_t t = st.st_mtime; if (!S_ISDIR(st.st_mode)) return t;
+    DIR *d = opendir(p); if (!d) return t; struct dirent *e;
+    while ((e = readdir(d))) { if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue; char q[1400]; snprintf(q, sizeof q, "%s/%s", p, e->d_name); time_t u = tree_newest(q); if (u > t) t = u; }
+    closedir(d); return t;
+}
+static void rm_tree(const char *p) {
+    struct stat st; if (lstat(p, &st)) return; if (!S_ISDIR(st.st_mode)) { unlink(p); return; }
+    DIR *d = opendir(p); if (d) { struct dirent *e; while ((e = readdir(d))) { if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue; char q[1400]; snprintf(q, sizeof q, "%s/%s", p, e->d_name); rm_tree(q); } closedir(d); }
+    rmdir(p);
+}
+static int auto_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static void save_auto_backup(void) {
+    const char *sv = getenv("DM_SAVE"); char own[1100]; if (!sv) { snprintf(own, sizeof own, "%s/save", g_prof); sv = own; }
+    if (!dir_has_files(sv)) return;
+    char *names[64]; int n = 0; DIR *d = opendir(g_prof); if (!d) return; struct dirent *e;
+    while ((e = readdir(d)) && n < 64) if (!strncmp(e->d_name, "save.auto-", 10)) names[n++] = strdup(e->d_name);
+    closedir(d); qsort(names, (size_t)n, sizeof *names, auto_cmp);   // (yyyymmdd-hhmmss: the names sort by time)
+    char q[1400]; struct stat bs;
+    if (n) { snprintf(q, sizeof q, "%s/%s", g_prof, names[n - 1]); if (!stat(q, &bs) && tree_newest(sv) <= bs.st_mtime) { fprintf(stderr, "boot: save backups: the save is unchanged since %s\n", names[n - 1]); goto out; } }
+    { time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); char tmp[1400];
+      snprintf(q, sizeof q, "%s/save.auto-%04d%02d%02d-%02d%02d%02d", g_prof, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+      snprintf(tmp, sizeof tmp, "%s/save.autotmp", g_prof); rm_tree(tmp); int files = 0;
+      if (!cp_tree(sv, tmp, &files) || rename(tmp, q)) { rm_tree(tmp); fprintf(stderr, "boot: [RED] save backups: copying the save failed (errno %d)\n", errno); goto out; }
+      fprintf(stderr, "boot: save backups: the save (%d files) kept as %s\n", files, strrchr(q, '/') + 1); }
+    for (int i = 0; i + 7 < n; i++) { snprintf(q, sizeof q, "%s/%s", g_prof, names[i]); rm_tree(q); }   // (with the new one: the newest 8)
+out:
+    for (int i = 0; i < n; i++) free(names[i]);
 }
 static int g_save_imported;   // a save archive was installed into the app's folder at this start: with the save in Documents, it is copied there
 static void save_place(void) {
@@ -1955,6 +2003,7 @@ static void host_start(void) {
       } }
     snprintf(p, sizeof p, "%s/save", g_prof); mkdir(p, 0755); snprintf(p, sizeof p, "%s/temp", g_files); mkdir(p, 0755);
     save_place();   // (DM_SAVE_SHARED: the save in Documents, copied over at this start when the choice changed; after an import, which lands in the app's folder)
+    save_auto_backup();   // (the save as this start found it, before the game writes)
     snprintf(p, sizeof p, "%s/RomFS", g_game);
     if (stat(p, &st)) { fprintf(stderr, "boot: game files not found: %s (install the bundle, or copy RomFS, patched, shaders.pak, shader_map.tsv and font there)\n", p); ALOG("game files missing in %s", g_files); return; }
     chdir(g_files);

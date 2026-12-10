@@ -230,8 +230,25 @@ public final class GameActivity extends NativeActivity implements InputManager.I
         }, "live shaders");
         t.setPriority(Thread.MIN_PRIORITY); t.setDaemon(true); t.start();
     }
-    @Override protected void onResume() { super.onResume(); check(); displayMode(); gyro(); }
-    @Override protected void onPause() { gyroOff(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); check(); displayMode(); gyro(); batteryOn(); }
+    @Override protected void onPause() { gyroOff(); batteryOff(); super.onPause(); }
+    // Low battery (once a session, off the charger): at 15 % a note to save soon, and battery-saver pacing for the rest of this session (as the menu's Power: Battery
+    //   saver, not stored). A player who chose Battery saver or plugs in sees nothing
+    private boolean lowSaid; private android.content.BroadcastReceiver batRx;
+    private void batteryOn() {
+        if (batRx != null || lowSaid) return;
+        batRx = new android.content.BroadcastReceiver() { @Override public void onReceive(android.content.Context c, Intent i) {
+            int lv = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) * 100 / Math.max(1, i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100));
+            boolean plugged = i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            if (lowSaid || plugged || lv < 0 || lv > 15) return;
+            lowSaid = true; boolean saver = "saver".equals(GameSettings.get(GameActivity.this, "DM_POWER"));
+            if (!saver) GameMenu.live("DM_POWER", "saver");
+            android.widget.Toast.makeText(GameActivity.this, saver ? T.t(GameActivity.this, "Battery at %d %%: save in the game soon", lv)
+                : T.t(GameActivity.this, "Battery at %d %%: save in the game soon. Battery saver is on until the game closes", lv), android.widget.Toast.LENGTH_LONG).show();
+            batteryOff(); } };
+        registerReceiver(batRx, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+    private void batteryOff() { if (batRx != null) { try { unregisterReceiver(batRx); } catch (IllegalArgumentException e) { } batRx = null; } }
     // Android short of memory, or the game off the screen: the engine gives back what it keeps only as a cache (nvn_vk.c mp_serve), so Android is less likely to end
     //   the game to get memory (4 / 6 GB phones). Since Android 14 only TRIM_MEMORY_UI_HIDDEN and _BACKGROUND reach an app; the engine also watches the phone's
     //   available memory itself (android_main.c log_mirror)
