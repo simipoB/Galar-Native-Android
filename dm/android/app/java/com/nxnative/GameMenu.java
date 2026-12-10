@@ -830,6 +830,8 @@ public final class GameMenu {
             heading(a, t(a, "Start"));
             choice(a, "DM_INTRO_SKIP", t(a, "Opening"), new String[][] { { "", t(a, "Play it"), t(a, "Play it: the opening with the logos, as on the console") },
                 { "1", t(a, "Skip it"), t(a, "Skip it: straight to the title screen. From the next start") } });
+            choice(a, "DM_AUTO_CONTINUE", t(a, "Title screen"), new String[][] { { "", t(a, "Wait for A"), t(a, "Wait for A: as on the console") },
+                { "1", t(a, "Continue at once"), t(a, "Continue at once: your save loads by itself, unless you press a button first. From the next start") } });
         }
         heading(a, t(a, "Graphics driver"));
         action(a, t(a, "Graphics driver"), DriverPackages.label(DriverPackages.current(a)), () -> go("driver"));

@@ -82,11 +82,39 @@ static void ui_layout_draw(void *l, void *di, void *cmd) {
         if ((!c || t - atomic_load(&g_lay[j].t) > 2000000000ull) && atomic_compare_exchange_strong(&g_lay[j].lay, &c, a)) { atomic_store(&g_lay[j].t, t); break; } }   // (free, or not drawn for 2 s)
     g_ldraw(l, di, cmd);
 }
+// Continue at once (DM_AUTO_CONTINUE=1, System → Start; Sword / Shield, with the intro skip): when the title screen's pane (DM_AUTO_CONTINUE_PANE, default
+//   below) is drawn and showing for 1 s, A once, so the game loads the save; nothing if the player pressed a button first, and only in the first 3 minutes.
+//   Meanwhile the names of the drawn layouts' top panes are logged once each ([title] lines), to confirm the title's pane on a phone run
+static int pane_get_raw(uintptr_t a, pane_t *p);
+uint64_t dm_input_held(void);
+static int ac_name_seen(char seen[][25], int *ns, const char *n) { for (int i = 0; i < *ns; i++) if (!strcmp(seen[i], n)) return 1; if (*ns < 256) strcpy(seen[(*ns)++], n); return 0; }
+static void *ac_main(void *arg) {
+    (void)arg; const char *want = getenv("DM_AUTO_CONTINUE_PANE"); if (!want || !*want) want = "N_maintitle_00";
+    static char seen[256][25]; int ns = 0; double t0 = now_s(), since = 0;
+    while (now_s() - t0 < 180) {
+        usleep(250000);
+        if (dm_input_held() & 0xffff) { fprintf(stderr, "[title] the player pressed a button: no automatic Continue\n"); return NULL; }
+        uint64_t now = mono_ns(); int hit = 0;
+        for (int j = 0; j < NLAY; j++) { uintptr_t a = atomic_load(&g_lay[j].lay); if (!a || now - atomic_load(&g_lay[j].t) > 300000000ull) continue;
+            uintptr_t root; if (rd(a + 0x18, &root, 8) != 8 || !root) continue;
+            uintptr_t head = root + 0x20, n; if (rd(root + 0x28, &n, 8) != 8) continue;
+            for (int k = 0; n && n != head && k < 64; k++) { pane_t p; uintptr_t c = n - 8;
+                if (pane_get_raw(c, &p) && p.name[0]) { if (!ac_name_seen(seen, &ns, p.name)) fprintf(stderr, "[title] drawn: layout %lx pane %s%s\n", (unsigned long)a, p.name, p.vis ? "" : " (hidden)");
+                    if (p.vis && !strcmp(p.name, want)) hit = 1; }
+                if (rd(n + 8, &n, 8) != 8) break; } }
+        if (!hit) { since = 0; continue; }
+        if (!since) since = now_s();
+        if (now_s() - since >= 1.0) { fprintf(stderr, "[title] %s showing for 1 s: A (Continue)\n", want); dm_input_press_frames(DM_BTN_A, 150000000ull, 4); return NULL; }
+    }
+    fprintf(stderr, "[title] no title pane %s within 3 minutes\n", want); return NULL;
+}
 void *dm_ui_layout_draw_install(void *orig) {
     const char *e = getenv("DM_TOUCH_UI_HOOK"); if (e && !strcmp(e, "0")) return NULL;
-    g_ldraw = (ldraw_t)orig; return (void *)ui_layout_draw;
+    g_ldraw = (ldraw_t)orig;
+    { const char *ac = getenv("DM_AUTO_CONTINUE"); pthread_t t; if (ac && !strcmp(ac, "1") && !pthread_create(&t, NULL, ac_main, NULL)) pthread_detach(t); }
+    return (void *)ui_layout_draw;
 }
-static void press(uint64_t b); static int pane_get(uintptr_t a, pane_t *p);
+static void press(uint64_t b); static int pane_get(uintptr_t a, pane_t *p); static int pane_get_raw(uintptr_t a, pane_t *p);
 // Lists tapped directly (Sword / Shield, 12-07): GF's uikit list widget. loader.c points its per-frame input slot (slot 27 of both list classes) here, so this
 //   runs on the game's thread for the list that has the focus. The list's cursor model (list +0x408): index +0x8, columns +0xc, rows +0x10, layout +0x1c
 //   (0: row-major), items at [[model +0x40] +0x40], 16 bytes each, the first the item's id = FNV-1a 64 of its name (uikit finds widgets by that hash).
