@@ -821,6 +821,11 @@ public final class GameMenu {
         button(a, tr, t(a, "+1 day"), !lobby, () -> { long n = rtcOffset(a) + 86400; set(a, "DM_RTC_OFFSET", String.valueOf(n)); say(t(a, "Game clock: +%d d", n / 86400)); redraw(); });
         if (off != 0) button(a, tr, t(a, "Back to phone time"), false, () -> { set(a, "DM_RTC_OFFSET", ""); say(t(a, "Game clock: phone time")); redraw(); });
         if (GameSettings.get(a, "DM_LDN").isEmpty()) button(a, tr, t(a, "Local play: Solo"), false, () -> { set(a, "DM_LDN", "solo"); redraw(); });
+        if (GameSettings.galar(a)) {   // (loader.c galar_intro_skip: the opening movie and its logos end at once)
+            heading(a, t(a, "Start"));
+            choice(a, "DM_INTRO_SKIP", t(a, "Opening"), new String[][] { { "", t(a, "Play it"), t(a, "Play it: the opening with the logos, as on the console") },
+                { "1", t(a, "Skip it"), t(a, "Skip it: straight to the title screen. From the next start") } });
+        }
         heading(a, t(a, "Graphics driver"));
         action(a, t(a, "Graphics driver"), DriverPackages.label(DriverPackages.current(a)), () -> go("driver"));
         heading(a, t(a, "Language"));

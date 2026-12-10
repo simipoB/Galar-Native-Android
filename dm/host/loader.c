@@ -913,6 +913,19 @@ static int galar_shadow_patch(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: shadows %s for %s: shadow maps 512 x 512%s (DM_SHADOWS)", m->name, e, g, lowest ? ", the near cascade only" : "");
     return lowest ? 6 : 4;
 }
+// Intro skip (DM_INTRO_SKIP=1, the in-game menu's System → Skip the intro) for Sword and Shield 1.3.2: the opening (the movie with the company and game logos over it, the
+//   scene that turns screenshots off) ends when its movie player reaches state 9, finished (its per-frame update, Shield main+0x14f4f70 / Sword +0x14f4f00, calls
+//   main+0x661ef0 and TBZ W0, #0 back to drawing the logos on the movie's time, main+0x661fb0). The TBZ becomes a NOP: the scene takes its own finished path at its
+//   first frame and the title screen comes next. Found 12-10 (Ghidra, Shield 1.3.2; Sword matched by the same instructions and callees)
+static int galar_intro_skip(module_t *m, int64_t p0, int64_t p1) {
+    const char *e = getenv("DM_INTRO_SKIP"); int64_t d; if (!e || strcmp(e, "1")) return 0;
+    int gi = galar_shift(m, &d); if (!gi) return 0;
+    uint64_t so[1] = { gi == 1 ? 0x14f4f8c : 0x14f4f1c }; const uint32_t ow[1] = { 0x360003c0u }, nw = 0xd503201fu;
+    if (!words_are(m, p0, p1, so, ow, 1)) { LOG("[RED] %s: intro skip not applied (the opening's code differs)", m->name); return 0; }
+    memcpy(m->base + so[0], &nw, 4);
+    LOG("%s: intro skip for %s: the opening ends at its first frame (DM_INTRO_SKIP)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2");
+    return 1;
+}
 // Step pin (DM_STEP_PIN=1, a test switch for the stadium-crowd flicker at 60; off by default) for Sword and Shield 1.3.2. The game picks its step each frame from its
 //   frame-time table (main+0x203eeb0: 16.7, 33.3, 50, 66.7, 83.3 ms) by an index it derives from its own measured CPU / GPU time (main+0x5df360 / main+0x5df4b0,
 //   CSEL W2 ... at +0x5df460 and +0x5df508). Only entry 1 (+0x203eeb8) is the step word the host feeds at 60 (hle_nvn.c vstep_tick); the other entries are the
@@ -1164,7 +1177,7 @@ static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, in
     if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
     if (!strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) return n + arc_wide(m, lim, p0, p1) + arc_res(m, p0, p1) + arc_wide_render(m, p0, p1) + arc_pool_retry(m, lim, p0, p1) + arc_scale(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Arceus 1.1.1: its 60 is hle_nvn.c arc_step, not the Sword / Shield patch; the game renderer after its patches)
     n += wide_patch(m, lim, p0, p1);
-    n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1);
+    n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1) + galar_intro_skip(m, p0, p1);
     n += galar_pool_dump(m, p0, p1);
     n += galar_res_patch(m, p0, p1);   // (before wide_render_patch: with a resolution chosen, that one finds its words changed and stays out)
     n += wide_render_patch(m, p0, p1);
