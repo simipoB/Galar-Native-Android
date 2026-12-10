@@ -683,6 +683,7 @@ public final class GameMenu {
     private static void online(Activity a) {
         heading(a, t(a, "Local play"));
         choice(a, "DM_LDN", t(a, "Local play"), new String[][] { { "", t(a, "Off"), t(a, "Off: the game says local play is unavailable.") },
+            { "solo", t(a, "Solo (den skip)"), t(a, "Solo (den skip): \"Invite Others\" at a Max Raid Den opens a lobby on this phone only, with no Wi-Fi, and mods may stay on. Use it with the clock's +1 day (System).") },
             { "1", t(a, "On"), t(a, "On: link battles, trades and raids with phones on the same Wi-Fi.") } });
         heading(a, t(a, "Online room"));
         note(a, t(a, "Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off."));
@@ -753,7 +754,19 @@ public final class GameMenu {
         boolean auto = AppUpdater.auto(a);
         button(a, c, auto ? t(a, "Look for updates when the app starts: on") : t(a, "Look for updates when the app starts: off"), false, () -> { AppUpdater.setAuto(a, !auto); redraw(); });
     }
+    // Den skip (hle_time.c, hle_ldn.c): the game's clock moved on a day at a time, steady clock untouched (the idea: DaKaufeeBoii's fork, GPL-3.0). Live
+    private static long rtcOffset(Activity a) { try { String v = GameSettings.get(a, "DM_RTC_OFFSET"); return v.isEmpty() ? 0 : Long.parseLong(v); } catch (NumberFormatException e) { return 0; } }
     private static void system(Activity a) {
+        heading(a, t(a, "Clock (den skip)"));
+        long off = rtcOffset(a), days = off / 86400;
+        String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(System.currentTimeMillis() + off * 1000));
+        LinearLayout tc = card(a); titleRow(a, tc, t(a, "Game clock"), off == 0 ? t(a, "Phone time") : (days >= 0 ? "+" : "") + days + " d");
+        tc.addView(text(a, t(a, "The game's date: %s. At a Max Raid Den: Invite Others, tap +1 day here, then quit with B and the den has a new Pokémon.", when), 13, SUB, false));
+        if (GameSettings.get(a, "DM_LDN").isEmpty()) { TextView w = text(a, t(a, "Local play (Online) must be on Solo or On for Invite Others to open."), 13, WARN, false); w.setPadding(0, dp(a, 6), 0, 0); tc.addView(w); }
+        LinearLayout tr = new LinearLayout(a); tc.addView(tr);
+        button(a, tr, t(a, "+1 day"), true, () -> { long n = rtcOffset(a) + 86400; set(a, "DM_RTC_OFFSET", String.valueOf(n)); say(t(a, "Game clock: +%d d", n / 86400)); redraw(); });
+        if (off != 0) button(a, tr, t(a, "Back to phone time"), false, () -> { set(a, "DM_RTC_OFFSET", ""); say(t(a, "Game clock: phone time")); redraw(); });
+        if (GameSettings.get(a, "DM_LDN").isEmpty()) button(a, tr, t(a, "Local play: Solo"), false, () -> { set(a, "DM_LDN", "solo"); redraw(); });
         heading(a, t(a, "Graphics driver"));
         action(a, t(a, "Graphics driver"), DriverPackages.label(DriverPackages.current(a)), () -> go("driver"));
         heading(a, t(a, "Language"));
@@ -766,6 +779,17 @@ public final class GameMenu {
         //   as turning the console off does; what was not saved in the game is lost, which the card says
         action(a, t(a, "Quit the game"), t(a, "Closes the game completely"), () -> confirm(a, t(a, "Quit the game? Progress you have not saved in the game is lost, as on the console."),
             t(a, "Quit"), () -> { a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }));
+        // Restart (the idea: DaKaufeeBoii's fork): the same stop, then the app opens again a moment later (an alarm, as the process that asks for the start is the one that ends)
+        action(a, t(a, "Restart the game"), t(a, "Closes the game and opens it again: for settings that apply from the next start"), () -> confirm(a, t(a, "Restart the game? Progress you have not saved in the game is lost, as on the console."),
+            t(a, "Restart"), () -> {
+                Intent i = a.getPackageManager().getLaunchIntentForPackage(a.getPackageName());
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(a, 317, i, android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_CANCEL_CURRENT);
+                    android.app.AlarmManager am = (android.app.AlarmManager) a.getSystemService(android.content.Context.ALARM_SERVICE);
+                    if (am != null) am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 400, pi);
+                }
+                a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }));
         // the replay on its own thread (hle_nvn.c DM_NVN_ASYNC): the game's thread hands each frame's graphics work over instead of translating it itself (about a quarter
         //   of a frame on a slow CPU, #99). Off by default until players have run it on many phones
         heading(a, t(a, "Performance"));

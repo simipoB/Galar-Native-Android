@@ -362,6 +362,18 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         if (!g_padset_live) { const char *l = getenv("DM_PAD_LAYOUT"), *m = getenv("DM_PAD_MAPPING"); snprintf(g_padset_layout, sizeof g_padset_layout, "%s", l ? l : ""); snprintf(g_padset_map, sizeof g_padset_map, "%s", m ? m : ""); g_padset_live = 1; }
         if (!strcmp(k, "DM_PAD_LAYOUT")) snprintf(g_padset_layout, sizeof g_padset_layout, "%s", v ? v : ""); else snprintf(g_padset_map, sizeof g_padset_map, "%s", v ? v : "");
         pthread_mutex_unlock(&g_padset_mu); atomic_store(&g_padset_dirty, 1);
+    }
+    else if (!strcmp(k, "DM_RTC_OFFSET")) {
+        extern void dm_rtc_set_offset_seconds(int64_t) __attribute__((weak));
+        if (&dm_rtc_set_offset_seconds) {
+            int64_t off = 0;
+            if (v) { char *end = NULL; long long val = strtoll(v, &end, 10); if (end != v && *end == '\0') off = (int64_t)val; }
+            dm_rtc_set_offset_seconds(off);
+        } else now = 0;
+    }
+    else if (!strcmp(k, "DM_LDN")) {
+        extern void dm_ldn_set_mode(const char *) __attribute__((weak));
+        if (&dm_ldn_set_mode) dm_ldn_set_mode(v); else now = 0;
     } else now = 0;
     fprintf(stderr, "menu: %s=%s (%s)\n", k, v ? v : "(default)", now ? "now" : "from the next start");
     (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0);

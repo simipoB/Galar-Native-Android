@@ -23,6 +23,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -41,7 +42,13 @@ static void *g_ev; static uint32_t g_ip, g_mask; static pthread_t g_th; static i
 int relay_start(void); int relay_active(void); uint32_t relay_vip(void); void relay_on_left(void (*fn)(uint32_t));
 int relay_bind(int fd, const struct sockaddr_in *a); long relay_sendto(int fd, const void *b, unsigned long n, const struct sockaddr_in *to);
 long relay_recvfrom(int fd, void *b, unsigned long n, int flags, struct sockaddr_in *from);
-static int g_relay, g_join = -1; static uint32_t g_maddr[MAXN]; static uint16_t g_mport[MAXN]; static struct sockaddr_in g_hostaddr;
+static int g_relay, g_solo, g_join = -1; static uint32_t g_maddr[MAXN]; static uint16_t g_mport[MAXN]; static struct sockaddr_in g_hostaddr;
+// The mode (DM_LDN, live from the menu): 0 off, 1 Wi-Fi, 2 solo: a lobby on this phone alone, no sockets, so "Invite Others" at a Max Raid Den opens and the den skip works offline
+// (the date-skip idea and first version: DaKaufeeBoii's Galar-Native-Android fork, GPL-3.0, 9bf47981)
+static _Atomic int g_ldn_mode = -1;
+static int parse_ldn_mode(const char *m) { return m && !strcmp(m, "solo") ? 2 : m && !strcmp(m, "1") ? 1 : 0; }
+static int ldn_mode(void) { int m = atomic_load(&g_ldn_mode); if (m < 0) { m = parse_ldn_mode(getenv("DM_LDN")); int u = -1; if (!atomic_compare_exchange_strong(&g_ldn_mode, &u, m)) m = u; } return m; }
+void dm_ldn_set_mode(const char *mode) { atomic_store(&g_ldn_mode, parse_ldn_mode(mode)); }
 static long vsend(int fd, const void *b, size_t n, uint32_t ip, uint16_t port) {   // a datagram on the virtual network
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip) }; return relay_sendto(fd, b, n, &to); }
 
@@ -212,8 +219,12 @@ static void start_thread(void *(*fn)(void *)) { pthread_t t; if (!pthread_create
 // ---------- the API ----------
 HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi (off while mods are on)", Result, h_ldn_Init, void) {
     pthread_mutex_lock(&g_mu); Result r = RES_OK;
-    const char *on = getenv("DM_LDN"), *room = getenv("DM_RELAY_ROOM");
-    if (!(on && !strcmp(on, "1")) && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 turns it on)"); r = RES_FAIL; }
+    int mode = ldn_mode(); const char *room = getenv("DM_RELAY_ROOM"); g_solo = 0; g_relay = 0;
+    if (mode == 0 && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 or solo turns it on)"); r = RES_FAIL; }
+    else if (mode == 2 && !(room && *room)) {   // (mods and cheats may stay on: nobody else joins)
+        static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ (unsigned)getpid());
+        g_solo = 1; g_ip = 0x7F000001u; g_mask = 0xFF000000u; for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
+        LOG("[ldn] local play in solo mode: a lobby on this phone only (den skip)"); }
     else if (mods_on()) { LOG("[RED] [ldn] local play is off while mods or cheats are on: switch them off in the menu, Mods / Cheats (play with others only on the unmodified game)"); r = RES_FAIL; }
     else if ((g_relay = getenv("DM_RELAY_ROOM") && *getenv("DM_RELAY_ROOM")) && !relay_start()) { LOG("[RED] [ldn] the online room could not be joined (see [relay] above): local play is off"); r = RES_FAIL; }
     else if (g_relay) { g_ip = relay_vip(); g_mask = 0xFFFF0000u; relay_on_left(peer_left); for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
@@ -223,8 +234,8 @@ HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi (of
            for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0; struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over Wi-Fi, this phone %s", inet_ntoa(a)); }
     pthread_mutex_unlock(&g_mu); return r;
 }
-int dm_ldn_in_session(void) { int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (cheats.c: no cheats while playing with others)
-HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) { pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); }
+int dm_ldn_in_session(void) { if (g_solo) return 0; int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (cheats.c: no cheats while playing with others)
+HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) { pthread_mutex_lock(&g_mu); teardown_locked(); g_solo = 0; g_state = ST_NONE; pthread_mutex_unlock(&g_mu); }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { return g_state; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: fires on every change", void, h_ldn_Attach, void *e) { hle_bind_system_event(e, 0); g_ev = e; }
 HLE_FORCE("_ZN2nn3ldn19GetDisconnectReasonEv", "local wireless: why the last network ended", int, h_ldn_DiscReason, void) { return g_reason; }
@@ -244,6 +255,7 @@ static Result create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc) {
     g_ni[LDN + 0x16] = nc[0x12] && nc[0x12] <= MAXN ? nc[0x12] : MAXN;                          // node count max
     int16_t ver; memcpy(&ver, nc + 0x14, 2); node_set(g_ni, 0, g_ip, (const char *)uc, ver); g_ni[LDN + 0x17] = 1;
     memcpy(g_sec, sc, sizeof g_sec);
+    if (g_solo) { g_state = ST_AP_CREATED; g_node = 0; ev(); LOG("[ldn] hosting a solo lobby (den skip)"); pthread_mutex_unlock(&g_mu); return RES_OK; }
     if (g_relay) {   // in a room: the announcement and the joins over the virtual network
         g_beacon = socket(AF_INET, SOCK_DGRAM, 0); g_join = socket(AF_INET, SOCK_DGRAM, 0);
         struct sockaddr_in ja = { .sin_family = AF_INET, .sin_port = htons(PORT_JOIN), .sin_addr.s_addr = htonl(g_ip) };
@@ -292,6 +304,7 @@ static int passes(const uint8_t *ni, const uint8_t *f) {
 }
 static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) {
     if (count) *count = 0; if (g_state != ST_STATION && g_state != ST_AP) return RES_FAIL;
+    if (g_solo) return RES_OK;   // (nobody else to find)
     int s = socket(AF_INET, SOCK_DGRAM, 0), one = 1; if (s < 0) return RES_FAIL;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT_BEACON), .sin_addr.s_addr = htonl(INADDR_ANY) };

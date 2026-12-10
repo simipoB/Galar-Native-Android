@@ -60,3 +60,10 @@ extern uint8_t *dm_fps_state;   // frame step state page (loader.c install_fps_s
 void dm_audio_suspend(int on);
 uint64_t dm_audio_render_calls(void);   // Cumulative sound card callback count (the silent sink is not counted)
 void dm_audio_reset(void);   // iOS media services reset: recreate the AudioUnits (hle_audio.c)
+
+// Virtual RTC offset (hle_time.c): wall-clock offset in seconds (StandardSteadyClock stays untouched)
+int64_t dm_rtc_get_offset_seconds(void);
+void dm_rtc_set_offset_seconds(int64_t offset_seconds);
+int64_t dm_rtc_advance_days(int32_t days);
+// Local wireless mode (hle_ldn.c): ""/"0" = off, "1" = Wi-Fi, "solo" = local-only virtual AP
+void dm_ldn_set_mode(const char *mode);
