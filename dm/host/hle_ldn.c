@@ -224,7 +224,7 @@ HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi (of
     if (mode == 0 && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 or solo turns it on)"); r = RES_FAIL; }
     else if (mode == 2 && !(room && *room)) {   // (mods and cheats may stay on: nobody else joins)
         static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ (unsigned)getpid());
-        g_solo = 1; g_ip = 0x7F000001u; g_mask = 0xFF000000u; for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
+        g_solo = 1; g_ip = 0x0A0D0001u; g_mask = 0xFFFF0000u;   /* 10.13.0.1: the game refuses a loopback address (DaKaufeeBoii d11f9b1) */ for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
         LOG("[ldn] local play in solo mode: a lobby on this phone only (den skip)"); }
     else if (mods_on()) { LOG("[RED] [ldn] local play is off while mods or cheats are on: switch them off in the menu, Mods / Cheats (play with others only on the unmodified game)"); r = RES_FAIL; }
     else if ((g_relay = getenv("DM_RELAY_ROOM") && *getenv("DM_RELAY_ROOM")) && !relay_start()) { LOG("[RED] [ldn] the online room could not be joined (see [relay] above): local play is off"); r = RES_FAIL; }
