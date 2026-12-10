@@ -16,6 +16,7 @@
 // LdnNetworkInfo 0x430 at +0x50 (ServerRandom 16, SecurityMode u16 +0x10, StationAcceptPolicy +0x12, NodeCountMax +0x16, NodeCount +0x17, 8 NodeInfo of 0x40 at
 // +0x18 {Ipv4 u32, Mac 6, NodeId +0xa, IsConnected +0xb, UserName 0x21 +0xc, LocalCommunicationVersion s16 +0x2e}, AdvertiseDataSize u16 +0x21a, AdvertiseData 0x180 +0x21c)
 #include "hle.h"
+#include "dm_input.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -374,3 +375,32 @@ HLE_FORCE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", "local w
 HLE_FORCE("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", "local wireless: the network's config", Result, h_ldn_NetCfg, uint8_t *o) {
     if (g_state != ST_AP_CREATED && g_state != ST_CONNECTED) return RES_FAIL;
     memset(o, 0, 0x20); memcpy(o, g_ni, 0x10); memcpy(o + 0x10, g_ni + 0x48, 2); o[0x12] = g_ni[LDN + 0x16]; memcpy(o + 0x14, g_ni + NODES + 0x2e, 2); return RES_OK; }
+
+// One-tap den reroll (the in-game menu's "Reroll den", − and R together on a controller): in a solo lobby (Invite Others at a Max Raid Den), the game's clock a day on
+//   (hle_time.c), then out of the lobby as a player would: B, A on the "quit?" prompt; the lobby's end is watched here (the game destroys the network), so a prompt whose
+//   cursor sat on No is seen and taken again with Up. Then A at the den, which shows its new Pokémon. Outside a solo lobby nothing happens
+int dm_ldn_solo_lobby(void) { return g_solo && g_state == ST_AP_CREATED; }
+void front_rtc_offset_saved(int64_t off) __attribute__((weak));   // android_main.c: the offset into the settings, for the next start
+static _Atomic int g_reroll_busy;
+static int lobby_closed_within(int ms) { for (int t = 0; t < ms; t += 50) { if (!dm_ldn_solo_lobby()) return 1; usleep(50000); } return !dm_ldn_solo_lobby(); }
+static void tap(uint64_t b) { dm_input_press_frames(b, 150000000ull, 4); }
+static void *reroll_main(void *p) {
+    usleep((useconds_t)(intptr_t)p * 1000);   // (the menu closing first)
+    if (!dm_ldn_solo_lobby()) { LOG("[den] reroll: not in a solo den lobby, nothing done"); goto out; }
+    int64_t off = dm_rtc_advance_days(1); if (front_rtc_offset_saved) front_rtc_offset_saved(off);
+    tap(DM_BTN_B);
+    if (!lobby_closed_within(1200)) { tap(DM_BTN_A); }
+    if (!lobby_closed_within(4000)) {   // (the prompt's cursor on No: back to the lobby; again, Up to Yes)
+        LOG("[den] reroll: still in the lobby, the prompt again with Yes"); tap(DM_BTN_B); usleep(700000); tap(DM_BTN_UP); usleep(300000); tap(DM_BTN_A);
+        if (!lobby_closed_within(4000)) { LOG("[den] reroll: the lobby stayed open; the clock is on a day, quit with B"); goto out; } }
+    LOG("[den] reroll: lobby left, game clock +%lld d; the den again", (long long)(off / 86400));
+    usleep(2500000); tap(DM_BTN_A);
+out:
+    atomic_store(&g_reroll_busy, 0); return NULL;
+}
+int dm_den_reroll(int delay_ms) {
+    if (!dm_ldn_solo_lobby()) return 0;
+    int z = 0; if (!atomic_compare_exchange_strong(&g_reroll_busy, &z, 1)) return 1;
+    pthread_t t; if (pthread_create(&t, NULL, reroll_main, (void *)(intptr_t)delay_ms)) { atomic_store(&g_reroll_busy, 0); return 0; }
+    pthread_detach(t); return 1;
+}

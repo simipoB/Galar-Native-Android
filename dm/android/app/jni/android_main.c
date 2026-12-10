@@ -166,6 +166,20 @@ void front_note(const char *key) {
     char *k = strdup(key ? key : ""); pthread_t th;
     if (k && !pthread_create(&th, NULL, note_main, k)) pthread_detach(th); else free(k);
 }
+// The den reroll's clock (hle_ldn.c dm_den_reroll) into the settings, so the next start keeps it: GameSettings.set on a thread of its own, as note_main
+static void *rtc_save_main(void *p) {
+    long long off = (long long)(intptr_t)p; JavaVM *vm = g_app->activity->vm; JNIEnv *e; if ((*vm)->AttachCurrentThread(vm, &e, NULL)) return NULL;
+    jobject act = g_app->activity->clazz; jclass ac = (*e)->GetObjectClass(e, act);
+    jobject cl = (*e)->CallObjectMethod(e, act, (*e)->GetMethodID(e, ac, "getClassLoader", "()Ljava/lang/ClassLoader;"));
+    jclass clc = (*e)->FindClass(e, "java/lang/ClassLoader");
+    jclass gs = (jclass)(*e)->CallObjectMethod(e, cl, (*e)->GetMethodID(e, clc, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"), (*e)->NewStringUTF(e, "com.nxnative.GameSettings"));
+    jmethodID m = NULL; if (!(*e)->ExceptionCheck(e) && gs) m = (*e)->GetStaticMethodID(e, gs, "set", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V");
+    if ((*e)->ExceptionCheck(e) || !m) { (*e)->ExceptionClear(e); fprintf(stderr, "[den] the clock was not saved (GameSettings.set missing)\n"); }
+    else { char v[32]; snprintf(v, sizeof v, "%lld", off); (*e)->CallStaticVoidMethod(e, gs, m, act, (*e)->NewStringUTF(e, "DM_RTC_OFFSET"), (*e)->NewStringUTF(e, off ? v : ""));
+           if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionDescribe(e); (*e)->ExceptionClear(e); } }
+    (*vm)->DetachCurrentThread(vm); return NULL;
+}
+void front_rtc_offset_saved(int64_t off) { pthread_t th; if (!pthread_create(&th, NULL, rtc_save_main, (void *)(intptr_t)off)) pthread_detach(th); }
 void front_open_menu(int what) {
     static _Atomic long long last_ms; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); long long t = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
     if (t - atomic_load(&last_ms) < 500) return;   // one dialog per press
@@ -379,6 +393,9 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
     (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0);
     return now ? JNI_TRUE : JNI_FALSE;
 }
+int dm_ldn_solo_lobby(void) __attribute__((weak)); int dm_den_reroll(int delay_ms) __attribute__((weak));   // hle_ldn.c: the one-tap den reroll
+JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeDenLobby(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_ldn_solo_lobby && dm_ldn_solo_lobby() ? JNI_TRUE : JNI_FALSE; }
+JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeDenReroll(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_den_reroll && dm_den_reroll(600) ? JNI_TRUE : JNI_FALSE; }   // (600 ms: the menu gone)
 JNIEXPORT void JNICALL Java_com_nxnative_GameMenu_nativeEditTouch(JNIEnv *env, jclass c) { (void)env; (void)c; touch_ui_edit(); }   // "Move the touch controls"
 // Holding − on a controller for 3 s opens the controller buttons (front_open_menu(1)): a press starts a timer thread that checks the same press is still held
 uint64_t dm_nvn_frame_count(void) __attribute__((weak));   // (nvn: frames presented)
@@ -445,6 +462,9 @@ static int32_t on_input(struct android_app *app, AInputEvent *e) {
                 pthread_t th; if (!pthread_create(&th, NULL, combo_hold_main, (void *)(intptr_t)seq)) pthread_detach(th); }
             else if (!both) atomic_store(&g_combo_held, 0);
         }
+        if ((b & (DM_BTN_MINUS | DM_BTN_R)) && AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0 &&   // − and R: the den reroll, in a solo den lobby
+            (g_pads[k].btn & (DM_BTN_MINUS | DM_BTN_R)) == (DM_BTN_MINUS | DM_BTN_R) && dm_den_reroll && dm_ldn_solo_lobby && dm_ldn_solo_lobby()) {
+            g_pads[k].btn &= ~(DM_BTN_MINUS | DM_BTN_R); atomic_fetch_add(&g_minus_seq, 1); pads_merge(); dm_den_reroll(250); fprintf(stderr, "[den] reroll: − and R\n"); return 1; }
         touch_ui_hide(); pads_merge(); return 1;
     }
     if (type == AINPUT_EVENT_TYPE_MOTION && (src & (AINPUT_SOURCE_JOYSTICK | AINPUT_SOURCE_GAMEPAD))) {

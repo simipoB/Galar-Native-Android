@@ -67,3 +67,5 @@ void dm_rtc_set_offset_seconds(int64_t offset_seconds);
 int64_t dm_rtc_advance_days(int32_t days);
 // Local wireless mode (hle_ldn.c): ""/"0" = off, "1" = Wi-Fi, "solo" = local-only virtual AP
 void dm_ldn_set_mode(const char *mode);
+int dm_ldn_solo_lobby(void);   // in a solo den lobby (hle_ldn.c)
+int dm_den_reroll(int delay_ms);   // the one-tap den reroll; 0: not in a solo lobby

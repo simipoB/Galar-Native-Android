@@ -48,6 +48,8 @@ public final class GameMenu {
     private GameMenu() { }
     private static native boolean nativeSetting(String key, String value);
     private static native void nativeEditTouch();
+    private static native boolean nativeDenLobby();   // android_main.c → hle_ldn.c: in a solo den lobby
+    private static native boolean nativeDenReroll();   // the one-tap den reroll (dm_den_reroll)
     private static native String nativeLsfgImport(byte[] dll, String dir);
     private static native byte[] nativeCheatInfo();   // android_main.c → cheats.c dm_cheats_info
     private static native String nativeFramegenNote();   // android_main.c: "" making pictures (or off), "paused:<fps>", "slow:<ms>", "cost:<fps>", "off"
@@ -761,10 +763,14 @@ public final class GameMenu {
         long off = rtcOffset(a), days = off / 86400;
         String when = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(System.currentTimeMillis() + off * 1000));
         LinearLayout tc = card(a); titleRow(a, tc, t(a, "Game clock"), off == 0 ? t(a, "Phone time") : (days >= 0 ? "+" : "") + days + " d");
-        tc.addView(text(a, t(a, "The game's date: %s. At a Max Raid Den: Invite Others, tap +1 day here, then quit with B and the den has a new Pokémon.", when), 13, SUB, false));
+        boolean lobby = false; try { lobby = nativeDenLobby(); } catch (UnsatisfiedLinkError e) { }
+        tc.addView(text(a, t(a, "The game's date: %s. At a Max Raid Den: Invite Others, then Reroll den here (or − and R on a controller): a day on, out of the lobby and back to the den with a new Pokémon.", when), 13, SUB, false));
+        if (lobby) { LinearLayout rr = new LinearLayout(a); tc.addView(rr);
+            button(a, rr, t(a, "Reroll den"), true, () -> { boolean ok = false; try { ok = nativeDenReroll(); } catch (UnsatisfiedLinkError e) { }
+                if (ok) { if (dlg != null) dlg.dismiss(); } else say(t(a, "Not in a den lobby: Invite Others at a Max Raid Den first")); }); }
         if (GameSettings.get(a, "DM_LDN").isEmpty()) { TextView w = text(a, t(a, "Local play (Online) must be on Solo or On for Invite Others to open."), 13, WARN, false); w.setPadding(0, dp(a, 6), 0, 0); tc.addView(w); }
         LinearLayout tr = new LinearLayout(a); tc.addView(tr);
-        button(a, tr, t(a, "+1 day"), true, () -> { long n = rtcOffset(a) + 86400; set(a, "DM_RTC_OFFSET", String.valueOf(n)); say(t(a, "Game clock: +%d d", n / 86400)); redraw(); });
+        button(a, tr, t(a, "+1 day"), !lobby, () -> { long n = rtcOffset(a) + 86400; set(a, "DM_RTC_OFFSET", String.valueOf(n)); say(t(a, "Game clock: +%d d", n / 86400)); redraw(); });
         if (off != 0) button(a, tr, t(a, "Back to phone time"), false, () -> { set(a, "DM_RTC_OFFSET", ""); say(t(a, "Game clock: phone time")); redraw(); });
         if (GameSettings.get(a, "DM_LDN").isEmpty()) button(a, tr, t(a, "Local play: Solo"), false, () -> { set(a, "DM_LDN", "solo"); redraw(); });
         heading(a, t(a, "Graphics driver"));
