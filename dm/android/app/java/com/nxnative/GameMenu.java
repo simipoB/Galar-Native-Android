@@ -795,6 +795,10 @@ public final class GameMenu {
         if (egg >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Auto egg-walk"), egg == 1 ? t(a, "On") : t(a, "Off"));
             c.addView(text(a, t(a, "Get on the bike in an open spot, then turn it on: the player rides in circles and every egg in the party hatches (nicknames skipped). Any button stops it. − and ZL on a controller. Works well with Turbo."), 13, SUB, false));
             LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, egg == 1 ? t(a, "Stop") : t(a, "Start"), egg != 1, () -> { quickState(1, egg == 1 ? 0 : 1); if (egg != 1 && dlg != null) dlg.dismiss(); else redraw(); }); }
+        int hud = quickState(2, -1);
+        if (hud >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Hide the HUD"), hud == 1 ? t(a, "Hidden") : t(a, "Shown"));
+            c.addView(text(a, t(a, "For screenshots: the HUD, prompts and menus are not drawn until you show them again. − and L on a controller. Touch: back here and tap Show."), 13, SUB, false));
+            LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, hud == 1 ? t(a, "Show") : t(a, "Hide"), hud != 1, () -> { quickState(2, hud == 1 ? 0 : 1); if (hud != 1 && dlg != null) dlg.dismiss(); else redraw(); }); }
         boolean lobby = false; try { lobby = nativeDenLobby(); } catch (UnsatisfiedLinkError e) { }
         { LinearLayout c = card(a); titleRow(a, c, t(a, "Reroll den"), lobby ? t(a, "In a den lobby") : "");
             c.addView(text(a, t(a, "At a Max Raid Den: Invite Others (Local play on Solo), then Reroll den: a day on, out of the lobby and back to the den with a new Pokémon. − and R on a controller."), 13, SUB, false));

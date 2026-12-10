@@ -71,7 +71,11 @@ static ldraw_t g_ldraw;
 enum { NLAY = 512 };
 static struct { _Atomic uintptr_t lay; _Atomic uint64_t t; } g_lay[NLAY];
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+// Hide the HUD (the in-game menu's Quick page, − and L on a controller; Sword / Shield): no ui2d layout is drawn while it is on, so the field's HUD, the
+//   prompts and the menus go, for a clean picture; the 3D scene is untouched. Off at every start
+_Atomic int dm_hide_ui;
 static void ui_layout_draw(void *l, void *di, void *cmd) {
+    if (atomic_load(&dm_hide_ui)) return;
     uintptr_t a = (uintptr_t)l; uint64_t t = mono_ns(); unsigned h = (unsigned)(((a >> 4) * 2654435761u) % NLAY);
     for (unsigned k = 0; k < 16; k++) { unsigned j = (h + k) % NLAY; uintptr_t c = atomic_load(&g_lay[j].lay);
         if (c == a) { atomic_store(&g_lay[j].t, t); break; }

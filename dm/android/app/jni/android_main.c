@@ -204,20 +204,21 @@ static int32_t strongest(int32_t a, int32_t b) { return abs(b) > abs(a) ? b : a;
 //   on / off. Once per press; the −-hold timers are stopped so a combo never also opens a menu
 static int g_combo_fired; void front_note(const char *key);
 int dm_ldn_solo_lobby(void) __attribute__((weak)); int dm_den_reroll(int delay_ms) __attribute__((weak));   // hle_ldn.c
-extern _Atomic int dm_turbo __attribute__((weak)); extern _Atomic int dm_eggwalk __attribute__((weak)); void dm_eggwalk_set(int on) __attribute__((weak));
+extern _Atomic int dm_turbo __attribute__((weak)); extern _Atomic int dm_hide_ui __attribute__((weak)); extern _Atomic int dm_eggwalk __attribute__((weak)); void dm_eggwalk_set(int on) __attribute__((weak));
 static int display_galar(void);
 static void pad_combo(uint64_t b) {
     if (g_combo_fired || !display_galar()) return;
     if (b & DM_BTN_R) { if (dm_den_reroll && dm_ldn_solo_lobby && dm_ldn_solo_lobby() && dm_den_reroll(300)) { front_note("den-reroll"); fprintf(stderr, "[den] reroll: − and R\n"); } g_combo_fired = 1; }
     else if (b & DM_BTN_ZR) { if (&dm_turbo) { int on = !atomic_load(&dm_turbo); atomic_store(&dm_turbo, on); front_note(on ? "turbo-on" : "turbo-off"); fprintf(stderr, "turbo: %s (− and ZR)\n", on ? "on" : "off"); } g_combo_fired = 1; }
     else if (b & DM_BTN_ZL) { if (dm_eggwalk_set) { int on = !atomic_load(&dm_eggwalk); dm_eggwalk_set(on); front_note(on ? "egg-on" : "egg-off"); } g_combo_fired = 1; }
+    else if (b & DM_BTN_L) { if (&dm_hide_ui) { int on = !atomic_load(&dm_hide_ui); atomic_store(&dm_hide_ui, on); fprintf(stderr, "hud: %s (− and L)\n", on ? "hidden" : "shown"); } g_combo_fired = 1; }
 }
 static void pads_merge(void) {
     g_pad_btn = 0; g_pad_lx = g_pad_ly = g_pad_rx = g_pad_ry = 0;
     for (int i = 0; i < NPAD; i++) if (g_pads[i].dev) { g_pad_btn |= g_pads[i].btn | g_pads[i].hat;
         g_pad_lx = strongest(g_pad_lx, g_pads[i].lx); g_pad_ly = strongest(g_pad_ly, g_pads[i].ly); g_pad_rx = strongest(g_pad_rx, g_pads[i].rx); g_pad_ry = strongest(g_pad_ry, g_pads[i].ry); }
     if (g_pad_btn & DM_BTN_MINUS) pad_combo(g_pad_btn); else g_combo_fired = 0;
-    if (g_combo_fired) g_pad_btn &= ~(DM_BTN_MINUS | DM_BTN_R | DM_BTN_ZL | DM_BTN_ZR);   // (a combo's buttons do not reach the game until − is let go)
+    if (g_combo_fired) g_pad_btn &= ~(DM_BTN_MINUS | DM_BTN_L | DM_BTN_R | DM_BTN_ZL | DM_BTN_ZR);   // (a combo's buttons do not reach the game until − is let go)
     dm_pad_set(g_pad_btn, g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry);
 }
 // Controller buttons: an Android key code → Switch buttons table, made once. DM_PAD_LAYOUT=position (default) maps the face buttons by place, the bottom button of an
@@ -412,6 +413,7 @@ JNIEXPORT jint JNICALL Java_com_nxnative_GameMenu_nativeQuick(JNIEnv *env, jclas
     (void)env; (void)c;
     if (what == 0) { if (!&dm_turbo) return -1; if (set >= 0) { atomic_store(&dm_turbo, set ? 1 : 0); fprintf(stderr, "turbo: %s (menu)\n", set ? "on" : "off"); } return atomic_load(&dm_turbo); }
     if (what == 1) { if (!dm_eggwalk_set) return -1; if (set >= 0) dm_eggwalk_set(set ? 1 : 0); return atomic_load(&dm_eggwalk); }
+    if (what == 2) { if (!&dm_hide_ui) return -1; if (set >= 0) { atomic_store(&dm_hide_ui, set ? 1 : 0); fprintf(stderr, "hud: %s (menu)\n", set ? "hidden" : "shown"); } return atomic_load(&dm_hide_ui); }
     return -1;
 }
 JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeDenLobby(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_ldn_solo_lobby && dm_ldn_solo_lobby() ? JNI_TRUE : JNI_FALSE; }
