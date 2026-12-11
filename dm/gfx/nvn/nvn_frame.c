@@ -733,6 +733,12 @@ static void vstep_tick(const win_t *o) {
     { static uint32_t last; if (ns != last) { dm_guest_write_prepare(dm_step_word, 4); __atomic_store_n((uint32_t *)dm_step_word, ns, __ATOMIC_RELAXED); last = ns;
           LOG("[nvn] game step: %.2f ms a frame%s", ns / 1e6, turbo ? " (turbo: 60 fps, real speed)" : atomic_load(&dm_fps_dyn) ? " (Dynamic: the step follows the hold)" : ", as the 60 FPS mod"); } }
     atomic_store(&g_fs_k, g_vs.k); held[g_vs.k]++;
+    // game speed (12-11): the game time handed out (each frame's step) against real time since the last line: 1.000 = the world at its real speed at 60 / 40 / 30
+    //   and with Turbo; under 1 when frames come later than their step (a phone that cannot hold even 30, long stalls)
+    { static uint64_t gsum, t0, tl; uint64_t t = now_ns(); gsum += ns; if (tl && t - tl > 500000000ull) t0 = 0; tl = t;   // (a gap: the patch was out, start again)
+      if (!t0) { t0 = t; gsum = 0; }
+      else if (o->presents % 1800 == 0 && t > t0) { LOG("[nvn] game speed: %.3f of real time (game %.2f s in %.2f s; %s)", (double)gsum / (double)(t - t0), gsum / 1e9, (t - t0) / 1e9,
+                                                         turbo ? "Turbo" : fix40 ? "40 cap" : live_fps() == 30 ? "30" : "up to 60"); t0 = t; gsum = 0; } }
     if (k0 && g_vs.k != k0 && nlog < 40) LOG("[nvn] frame step: hold %d → %d slots of %.2f ms at present %llu (cost %.2f slots, GPU %.2f)%s", k0, g_vs.k, v / 1e6,
                                              (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : "");
     if (o->presents % 1800 == 0) { LOG("[nvn] frame step: held 1 / 2 / 3 / 4 slots of %.2f ms %llu / %llu / %llu / %llu frames, %llu late", v / 1e6, (unsigned long long)held[1], (unsigned long long)held[2],
