@@ -1017,7 +1017,10 @@ void nr_res_frame(void) {
     extern _Atomic uint64_t g_nr_shown_total, g_nr_uneven_total; static uint64_t sh0, un0;   // (read every check, also while cooling: each check judges its own frames)
     uint64_t sh = atomic_load(&g_nr_shown_total), un = atomic_load(&g_nr_uneven_total), dsh = sh - sh0, dun = un - un0; sh0 = sh; un0 = un;
     if (cool > 0) { cool--; return; }
-    double budget = budget0 * atomic_load(&g_res_heat);
+    // the frame rate aimed at now (nvn_frame.c dm_fps_goal: Sword / Shield's Turbo, 40 cap, 60 or live 30, which the menu changes while playing); DM_NR_RES_BUDGET wins
+    extern int dm_fps_goal(void) __attribute__((weak)); int goal = &dm_fps_goal && !getenv("DM_NR_RES_BUDGET") ? dm_fps_goal() : 0;
+    { static int goal_was; if (goal && goal != goal_was) { if (goal_was) NLOG("resolution scale: aiming at %d fps now (%.1f ms of GPU a frame)", goal, 1000.0 / goal); goal_was = goal; } }
+    double budget = (goal ? 1000.0 / goal : budget0) * atomic_load(&g_res_heat);
     // Frames shown unevenly (nr_api.c: display timing, more than half a refresh off) while the GPU takes over 70 % of the budget count as over it: a frame
     //   handed over on time whose GPU work needs 26 ms of 33 lands a refresh late whenever the submission starts a little later (Shield's Hammerlocke-like town on
     //   the S25+, 12-08: 300 frames handed over, 0 late, 74-155 shown unevenly a 10 s, GPU 25-26 ms with its clock held at 51 %; at 90 % of the budget nothing

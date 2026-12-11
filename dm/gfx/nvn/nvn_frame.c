@@ -605,7 +605,10 @@ static int live_fps(void) { return &dm_fps_live ? __atomic_load_n(&dm_fps_live, 
 // the hold in use (report_interval): at 60 Hz slots only, where a slot is the Switch's own vsync and the hold is the interval the game would set itself
 static int reported_hold(void) { return !vstep_on() ? 0 : dm_step_hz == 60 ? atomic_load(&g_fs_k) : dm_step_hz == 120 ? (atomic_load(&g_fs_k) + 1) / 2 : 0; }   // (120 Hz slots: in 60 Hz vsyncs)
 // Sword / Shield's frame-rate cap in 120 Hz slots (android_main.c, DM_FPS_SLOTS=120): DM_FPS_CAP=40 holds 40 / 30 (3 / 4 slots), else 60 / 40 / 30 (2 / 3 / 4)
-static int fps_cap40(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_FPS_CAP"); v = e && atoi(e) == 40; } return v; }
+//   live (12-11): the menu's Auto / 40 and 60 switch it while playing (android_main.c nativeSetting, dm_fps_cap40_set); it was read once, so 60 chosen in the game stayed 40
+static _Atomic int g_cap40 = -1;
+static int fps_cap40(void) { int v = atomic_load(&g_cap40); if (v < 0) { const char *e = getenv("DM_FPS_CAP"); v = e && atoi(e) == 40; atomic_store(&g_cap40, v); } return v; }
+void dm_fps_cap40_set(int on) { atomic_store(&g_cap40, on ? 1 : 0); }
 // Scarlet / Violet up to 60 (loader.c paldea_fps_patch, dm_dynfps): presentation paced in whole vsyncs of 60 Hz, and the game's step the time each frame took (dm_dyn_step)
 __attribute__((weak)) void dm_lua_step_tick(int k);
 __attribute__((weak)) int dm_dynfps; __attribute__((weak)) uint8_t *dm_dyn_step;   // graphics unit tests have no loader
@@ -685,6 +688,15 @@ static nvn_fstep g_vs;   // present thread only
 //   so the world keeps its real speed (12-10: it used to double the step, a fast-forward; the owner wants 60 fps that matches the game's speed)
 _Atomic int dm_turbo;
 _Atomic int dm_fps_dyn;   // frame rate Dynamic: the game step follows the hold (android_main.c sets it at start and when the menu changes the frame rate)
+// The frame rate the host aims at now (Sword / Shield's step controller: Turbo 60, the live 30, the 40 cap, else 60), for the native renderer's automatic resolution
+//   (nr_tex.c: its GPU budget follows it, so 60 chosen while playing or Turbo lowers the 3D resolution to hold 60, not 40). 0: no step controller (the other games), or
+//   the game's own 30 while the patch is out (title screen, stadium crowd): the caller keeps its own target
+int dm_fps_goal(void) {
+    if (!vstep_on()) return live_fps() == 30 ? 30 : 0;
+    if (atomic_load(&dm_turbo)) return 60;
+    if (live_fps() == 30) return 30;
+    return dm_step_hz == 120 && fps_cap40() ? 40 : 60;
+}
 static void vstep_tick(const win_t *o) {
     static uint64_t prev, held[FSTEP_SLOTS_MAX + 1]; static int nlog;
     const double v = 1e9 / dm_step_hz;

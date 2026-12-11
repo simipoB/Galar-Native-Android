@@ -323,12 +323,17 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         if (on && !chose60 && &dm_fps_live && __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) == 60) { __atomic_store_n(&dm_fps_live, 30, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window)); }
         fprintf(stderr, "power: %s, set while playing\n", on ? "battery saver" : "balanced"); }
     else if (!strcmp(k, "DM_FPS_TARGET")) {   // 30 / 60 at once with the live frame rate (the hold limit, the window's rate, the display pacing); otherwise the next start
-        int dyn = v && !strcmp(v, "dyn");
+        int dyn = v && !strcmp(v, "dyn"), cap40 = -1, t30 = 0;
+        // Sword / Shield (12-11): Auto and 40 are the 40 cap on a 120 Hz screen (60 / 40 / 30 slots with the cap at 3), 30 without one; 60 ("dyn") lifts the cap. They
+        //   switch while playing as 30 / 60 do: Auto read the phone profile's 30 and dropped a 40 fps game to 30, and 60 stayed capped at 40 until the next start
+        if (display_galar()) { const char *sl = getenv("DM_FPS_SLOTS"); int s120 = sl && atoi(sl) == 120, forty = !v || !strcmp(v, "40");
+            if (forty && s120) { dyn = 1; cap40 = 1; } else if (dyn) cap40 = 0; else if (forty) t30 = 1; }
         { extern int dm_step_pinned __attribute__((weak));   // (Sword / Shield: Dynamic needs the step pin, put in at load: without it, from the next start)
-          if (dyn && display_galar() && !(&dm_step_pinned && dm_step_pinned)) { fprintf(stderr, "frame rate: Dynamic from the next start (the step pin goes in at load)\n");
+          if (dyn && display_galar() && !(&dm_step_pinned && dm_step_pinned)) { fprintf(stderr, "frame rate: %s from the next start (the step pin goes in at load)\n", cap40 == 1 ? "40" : "Dynamic");
               (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0); return JNI_FALSE; } }
+        { extern void dm_fps_cap40_set(int) __attribute__((weak)); if (cap40 >= 0 && &dm_fps_cap40_set) dm_fps_cap40_set(cap40); }
         { extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, dyn); }   // (the game step follows the hold: hle_nvn.c vstep_tick)
-        int t = dyn ? 60 : v ? atoi(v) : 0; if (!v) { const char *a = getenv("DM_AUTO_FPS"); t = a && atoi(a) >= 60 ? 60 : 30; }   // (Auto: the phone profile's)
+        int t = dyn ? 60 : t30 ? 30 : v ? atoi(v) : 0; if (!v && !t30) { const char *a = getenv("DM_AUTO_FPS"); t = a && atoi(a) >= 60 ? 60 : 30; }   // (Auto: the phone profile's)
         if (g_fps_guard > 0 && (t == 30 || t == 60)) { g_fps_guard = dyn || t == 30 ? 30 : 60; fprintf(stderr, "fps guard: now defends %d fps%s\n", g_fps_guard, dyn ? " (Dynamic: 60 where the phone can, the picture kept)" : ""); }
         if (&dm_fps_live && __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) && (t == 30 || t == 60)) {
             __atomic_store_n(&dm_fps_live, t, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
