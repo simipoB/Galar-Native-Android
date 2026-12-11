@@ -4,8 +4,8 @@
 
 **Pokémon Sword and Shield (Switch, update 1.3.2) running natively on Android.** Not emulation: the game's own ARM64 code runs on the phone, and its graphics (NVN) run on Vulkan.
 
-> [!WARNING]
-> **Beta. v0.96 is a pre-release**, so far played only briefly on one test phone (Snapdragon 8 Elite, Adreno 830). See [Compatibility](#compatibility). Reports with logs help most ([CONTRIBUTING.md](CONTRIBUTING.md)).
+> [!NOTE]
+> **1.1** is the current release: a new native Vulkan renderer, a steady 40 fps on 120 Hz screens (Turbo: 60). Tested on a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830); other phones may differ, see [Compatibility](#compatibility). Reports with logs help most ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 > [!NOTE]
 > **No game files, code, shaders or keys are included.** You need your own dump (base game + update 1.3.2) and your console's `prod.keys`.
