@@ -396,9 +396,9 @@ public final class GameMenu {
             note(a, GameSettings.arceus(a) || GameSettings.paldea(a) ? t(a, "Left: Auto, the game's own resolution. Lower: cooler and faster, the 3D softer; text and menus stay sharp.")
                                            : t(a, "Left: Auto, what the Graphics setting gives, lowered by itself when the phone is hot. Lower: cooler and faster, the 3D softer; text and menus stay sharp."));
         }
-        if (GameSettings.has60(a) && GameSettings.galar(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: up to 40 fps (30 on a screen without 120 Hz)") },
+        if (GameSettings.has60(a) && GameSettings.galar(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: 40 fps (30 on a screen without 120 Hz)") },
             { "30", "30 fps", t(a, "30 fps, as the game is made") },
-            { "40", "40 fps", t(a, "Up to 40 fps: 40 where the phone holds it, 30 where not; game speed stays right (needs a 120 Hz screen)") },
+            { "40", "40 fps", t(a, "40 fps, held steady; game speed stays right (needs a 120 Hz screen)") },
             { "dyn", "60 fps", t(a, "Up to 60 fps: 60 / 40 / 30 as the phone holds them; game speed stays right") } });   // (no fixed 60: it slowed the game on phones under 60)   // (no fixed 60: it slowed the game on phones under 60)
         else if (GameSettings.has60(a)) choice(a, "DM_FPS_TARGET", t(a, "Frame rate"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: this phone gets %s fps", GameSettings.arceus(a) ? "30" : p[5]) },
             { "30", "30 fps", t(a, "30 fps, as the game is made") }, { "60", "60 fps", GameSettings.paldea(a) ? t(a, "Up to 60 fps: smoother where the phone can, the game keeps its real speed")
@@ -790,10 +790,10 @@ public final class GameMenu {
         heading(a, t(a, "Quick"));
         int turbo = quickState(0, -1), egg = quickState(1, -1);
         if (turbo >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Turbo"), turbo == 1 ? t(a, "On") : t(a, "Off"));
-            c.addView(text(a, t(a, "The game runs faster: 2x where the phone holds 60 fps, 1.5x at 30. For eggs, cycling and long text. − and ZR on a controller."), 13, SUB, false));
+            c.addView(text(a, t(a, "Up to 60 fps at the game's normal speed, where the phone holds it. − and ZR on a controller."), 13, SUB, false));
             LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, turbo == 1 ? t(a, "Turn off") : t(a, "Turn on"), turbo != 1, () -> { quickState(0, turbo == 1 ? 0 : 1); redraw(); }); }
         if (egg >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Auto egg-walk"), egg == 1 ? t(a, "On") : t(a, "Off"));
-            c.addView(text(a, t(a, "Get on the bike in an open spot, then turn it on: the player rides in circles and every egg in the party hatches (nicknames skipped). Any button stops it. − and ZL on a controller. Works well with Turbo."), 13, SUB, false));
+            c.addView(text(a, t(a, "Get on the bike in an open spot, then turn it on: the player rides in circles and every egg in the party hatches (nicknames skipped). Any button stops it. − and ZL on a controller."), 13, SUB, false));
             LinearLayout r = new LinearLayout(a); c.addView(r); button(a, r, egg == 1 ? t(a, "Stop") : t(a, "Start"), egg != 1, () -> { quickState(1, egg == 1 ? 0 : 1); if (egg != 1 && dlg != null) dlg.dismiss(); else redraw(); }); }
         int hud = quickState(2, -1);
         if (hud >= 0) { LinearLayout c = card(a); titleRow(a, c, t(a, "Hide the HUD"), hud == 1 ? t(a, "Hidden") : t(a, "Shown"));
