@@ -87,13 +87,17 @@ static void ui_layout_draw(void *l, void *di, void *cmd) {
 //   Meanwhile the names of the drawn layouts' top panes are logged once each ([title] lines), to confirm the title's pane on a phone run
 static int pane_get_raw(uintptr_t a, pane_t *p);
 uint64_t dm_input_held(void);
-static int ac_name_seen(char seen[][25], int *ns, const char *n) { for (int i = 0; i < *ns; i++) if (!strcmp(seen[i], n)) return 1; if (*ns < 256) strcpy(seen[(*ns)++], n); return 0; }
+// (seen panes keep their last shown state: a change is logged again, so a phone run shows which pane is up while the title waits for A; 600 lines at most)
+static int ac_name_seen(char seen[][25], signed char *sv, uintptr_t *sl, int *ns, uintptr_t lay, const char *n, int v) { static int lines;
+    for (int i = 0; i < *ns; i++) if (sl[i] == lay && !strcmp(seen[i], n)) { if (sv[i] == v) return 1; sv[i] = (signed char)v; return lines++ >= 600; }   // (per layout: root names such as all / N_keep are in every layout)
+    if (*ns < 512) { sv[*ns] = (signed char)v; sl[*ns] = lay; strcpy(seen[(*ns)++], n); } return lines++ >= 600; }
 static void *ac_main(void *arg) {
-    (void)arg; const char *want = getenv("DM_AUTO_CONTINUE_PANE"); if (!want || !*want) want = "N_fx_in_01";   // (12-10 S25+, Shield 1.3.2: the title layout's shown panes N_dust_00 / N_effect_00 / N_r_00 / N_fx_in_01 come up ~20 s after audio starts, gone once the save loads)
-    static char seen[256][25]; int ns = 0, presses = 0; double t0 = now_s(), since = 0, last = 0;
+    (void)arg; const char *want = getenv("DM_AUTO_CONTINUE_PANE"); if (!want || !*want) want = "P_press_00";   // (12-11 S25+, Shield 1.3.2, panes timed: the title layout draws at ~18 s, its "A Continue" prompt P_press_00 (under N_keep_00) shows from ~32 s and blinks off
+    //   ~0.2 s every 16-20 s; N_fx_in_01 is the logo's entrance effect, shown ~1 s only. Left alone, the title plays its demo at ~87 s and comes back at ~117 s)
+    static char seen[512][25]; static signed char sv[512]; static uintptr_t sl[512]; int ns = 0, presses = 0, gone = 0; double t0 = now_s(), since = 0, last = 0;
     while (now_s() - t0 < 180) {
         usleep(250000);
-        if (dm_input_held() & 0xffff) { fprintf(stderr, "[title] the player pressed a button: no automatic Continue\n"); return NULL; }
+        if (now_s() - last > 0.5 && (dm_input_held() & 0xffff)) { fprintf(stderr, "[title] the player pressed a button: no automatic Continue\n"); return NULL; }
         uint64_t now = mono_ns(); int hit = 0;
         for (int j = 0; j < NLAY; j++) { uintptr_t a = atomic_load(&g_lay[j].lay); if (!a || now - atomic_load(&g_lay[j].t) > 300000000ull) continue;
             uintptr_t root; if (rd(a + 0x18, &root, 8) != 8 || !root) continue;
@@ -106,11 +110,12 @@ static void *ac_main(void *arg) {
                     // (shown by the pane's own flags only: visible bit and alpha, its parents' through pv. pane_get_raw's p.vis also needs a global matrix off the
                     //   screen centre, a menu rule: the title's text sits at the centre, so every title pane read hidden, 12-10 phone run)
                     unsigned char fb[2]; if (pane_get_raw(c, &p) && p.name[0] && rd(c + 0x58, fb, 2) == 2) { int v = pv && (fb[0] & 1) && fb[1];
-                        if (!ac_name_seen(seen, &ns, p.name)) fprintf(stderr, "[title] drawn: layout %lx depth %d pane %s%s\n", (unsigned long)a, d + 1, p.name, v ? "" : " (hidden)");
+                        if (!ac_name_seen(seen, sv, sl, &ns, a, p.name, v)) fprintf(stderr, "[title] drawn: layout %lx depth %d pane %s%s (%.1f s)\n", (unsigned long)a, d + 1, p.name, v ? "" : " (hidden)", now_s() - t0);
                         if (v && !strcmp(p.name, want)) hit = 1;
-                        if (d + 1 < 4 && sp < 96) { st[sp].pane = c; st[sp].depth = d + 1; st[sp].vis = v; sp++; } }
+                        if (d + 1 < 6 && sp < 96) { st[sp].pane = c; st[sp].depth = d + 1; st[sp].vis = v; sp++; } }
                     if (rd(n + 8, &n, 8) != 8) break; } } }
-        if (!hit) { if (presses) { fprintf(stderr, "[title] the title is gone: the save loads\n"); return NULL; } since = 0; continue; }
+        if (!hit) { if (presses && ++gone >= 4) { fprintf(stderr, "[title] the title is gone: the save loads\n"); return NULL; } since = 0; continue; }   // (gone 1 s: the prompt's blink is 0.2 s)
+        gone = 0;
         if (!since) since = now_s();
         // (A once the title has shown 2 s; still showing 3 s later (the press came during the logo's entrance and was not taken): again, 3 presses at most)
         if (now_s() - since >= 2.0 && now_s() - last >= 3.0) { if (presses == 3) return NULL;
