@@ -103,7 +103,9 @@ static void *ac_main(void *arg) {
             while (sp) { sp--; uintptr_t pp = st[sp].pane; int d = st[sp].depth, pv = st[sp].vis;
                 uintptr_t head = pp + 0x20, n; if (rd(pp + 0x28, &n, 8) != 8) continue;
                 for (int k = 0; n && n != head && k < 64; k++) { pane_t p; uintptr_t c = n - 8;
-                    if (pane_get_raw(c, &p) && p.name[0]) { int v = pv && p.vis;
+                    // (shown by the pane's own flags only: visible bit and alpha, its parents' through pv. pane_get_raw's p.vis also needs a global matrix off the
+                    //   screen centre, a menu rule: the title's text sits at the centre, so every title pane read hidden, 12-10 phone run)
+                    unsigned char fb[2]; if (pane_get_raw(c, &p) && p.name[0] && rd(c + 0x58, fb, 2) == 2) { int v = pv && (fb[0] & 1) && fb[1];
                         if (!ac_name_seen(seen, &ns, p.name)) fprintf(stderr, "[title] drawn: layout %lx depth %d pane %s%s\n", (unsigned long)a, d + 1, p.name, v ? "" : " (hidden)");
                         if (v && !strcmp(p.name, want)) hit = 1;
                         if (d + 1 < 4 && sp < 96) { st[sp].pane = c; st[sp].depth = d + 1; st[sp].vis = v; sp++; } }
