@@ -118,10 +118,14 @@ public final class SetupActivity extends Activity {
     private boolean ready() { return setUp() && chainCurrent(); }
     private boolean chainCurrent() { return chainCurrent(this, gameDir()); }
     static boolean chainCurrent(android.content.Context c, File gameDir) {
-        String want, have;
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("shader_chain")))) { want = r.readLine(); } catch (IOException e) { return true; }   // an older build without the asset
+        String have;
         try (BufferedReader r = new BufferedReader(new FileReader(new File(gameDir, "ready")))) { have = r.readLine(); } catch (IOException e) { return false; }
-        return want != null && have != null && want.trim().equals(have.trim());
+        if (have == null || have.trim().isEmpty()) return false;
+        // the asset: the engine's chain, then older chains with the same output (build_apk.py chain_compat): a pack made by any of them is current
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("shader_chain")))) {
+            for (String want; (want = r.readLine()) != null; ) if (!want.trim().isEmpty() && want.trim().equals(have.trim())) return true;
+            return false;
+        } catch (IOException e) { return true; }   // an older build without the asset
     }
     // the game set up, but its shader pack is for another translation or incomplete: started straight into the game (a shortcut, adb), it would draw nothing but
     //   the clear colour (#215: a flat blue screen); GameActivity sends it here, where the shaders are updated first (shadersOnly)

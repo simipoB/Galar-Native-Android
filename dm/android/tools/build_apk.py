@@ -43,6 +43,10 @@ def zipdir(z, src, arc, skip=(), sub=None):   # sub: {name in the zip: the file 
             p = os.path.join(d, f); n = os.path.join(arc, os.path.relpath(p, src)).replace(os.sep, '/')
             z.write((sub or {}).get(n, p), n)
 
+def chain_compat(g):   # older chains whose packs this build still takes (dmsh_chain_compat.h, hand-written): their output for this game is the same
+    h = g.table('dmsh_chain_compat.h')
+    if not h.is_file(): return []
+    return [ln.split('"')[1] for ln in h.read_text().splitlines() if ln.startswith('#define DMSH_CHAIN_COMPAT ') and ln.split('"')[1]]
 def shader_chain(g):   # the translation chain the engine is compiled for (DMSH_CHAIN in the game's dmsh_chain.h, nvn_vk.c)
     h = g.table('dmsh_chain.h')
     for ln in open(h, encoding='utf-8'):
@@ -180,7 +184,7 @@ def main():
             if os.path.isfile(p): z.write(p, 'assets/' + f)
         seed = g.table('vk_pipelines_seed.bin')   # the pipelines the game used on a phone (android_main.c copies it into the game folder; nvn_vk.c builds them before the game starts)
         if seed.is_file(): z.write(str(seed), 'assets/vk_pipelines_seed.bin')
-        z.writestr('assets/shader_chain', shader_chain(g) + '\n')   # the launcher sends players back to setup when their shader pack was made for another chain
+        z.writestr('assets/shader_chain', shader_chain(g) + '\n' + ''.join(c + '\n' for c in chain_compat(g)))   # (then the older chains with the same output, dmsh_chain_compat.h: SetupActivity takes those packs too)   # the launcher sends players back to setup when their shader pack was made for another chain
         z.writestr('assets/games', ''.join(f'{f.id}\t{f.get("name")}\t{_game.file_stem(f)}\t{list(f.builds().values())[-1]["display"]}\t{"heavy" if f.get("android_heavy", "off") == "on" else ""}\n' for f in fam))   # the games this app runs, its own first, with the version they need (GameSettings.games)
         z.writestr('assets/setup_from', ''.join(f'{f.id}\t{f.get("setup_from_app")}\n' for f in fam if f.get('setup_from_app', '')))   # an installed app a game can be set up from (SetupActivity)
         z.writestr('assets/app', f'{a.name}\t{g.get("app_repo", "github.com/simipoB/Galar-Native-Android")}\n')   # the app's name and where its official releases are (SetupActivity)

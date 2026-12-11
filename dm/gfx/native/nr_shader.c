@@ -2,6 +2,12 @@
 #include "nr.h"
 #include "../../host/cpu_roles.h"   // (thread roles by the phone's cores)
 #include "dmsh_chain.h"
+#if __has_include("dmsh_chain_compat.h")
+#include "dmsh_chain_compat.h"   // (older chains with the same output: their packs taken as they are)
+#endif
+#ifndef DMSH_CHAIN_COMPAT
+#define DMSH_CHAIN_COMPAT ""
+#endif
 #include "vk_quirks.h"   // (Q_PIPE_KEEP: nr_pso_evict)
 #include <stdatomic.h>
 #include <fcntl.h>
@@ -26,11 +32,12 @@ static void pak_open(void) {
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
     if (m == MAP_FAILED || st.st_size < 28 || memcmp(m, "NXSP", 4)) { NLOG("[RED] shader pack %s is not one", path); return; }
     char chain[17] = {0}; memcpy(chain, (const uint8_t *)m + 12, 16);
-    if (strcmp(chain, DMSH_CHAIN)) { NLOG("[RED] shader pack %s has chain %s, this renderer expects %s", path, chain, DMSH_CHAIN); munmap(m, (size_t)st.st_size); return; }
+    if (strcmp(chain, DMSH_CHAIN) && !(*DMSH_CHAIN_COMPAT && !strcmp(chain, DMSH_CHAIN_COMPAT))) { NLOG("[RED] shader pack %s has chain %s, this renderer expects %s", path, chain, DMSH_CHAIN); munmap(m, (size_t)st.st_size); return; }
     uint32_t ver, count; memcpy(&ver, (const uint8_t *)m + 4, 4); memcpy(&count, (const uint8_t *)m + 8, 4);
     size_t es = ver >= 3 ? 44 : 32;
     if (ver < 1 || ver > 4 || count > ((size_t)st.st_size - 28) / es) { NLOG("[RED] shader pack %s: version %u, index unreadable", path, ver); munmap(m, (size_t)st.st_size); return; }
     g_pak = m; g_pak_n = (size_t)st.st_size; g_pak_ver = ver; g_pak_count = count;
+    if (strcmp(chain, DMSH_CHAIN)) NLOG("shader pack %s: chain %s, an older one with the same output as %s (dmsh_chain_compat.h): taken as it is", path, chain, DMSH_CHAIN);
     NLOG("shader pack %s: %u shaders", path, count);
 }
 static void *blob(const uint8_t *p, size_t n, size_t *out) {
