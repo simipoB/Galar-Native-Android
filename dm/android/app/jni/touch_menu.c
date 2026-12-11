@@ -97,11 +97,17 @@ static void *ac_main(void *arg) {
         uint64_t now = mono_ns(); int hit = 0;
         for (int j = 0; j < NLAY; j++) { uintptr_t a = atomic_load(&g_lay[j].lay); if (!a || now - atomic_load(&g_lay[j].t) > 300000000ull) continue;
             uintptr_t root; if (rd(a + 0x18, &root, 8) != 8 || !root) continue;
-            uintptr_t head = root + 0x20, n; if (rd(root + 0x28, &n, 8) != 8) continue;
-            for (int k = 0; n && n != head && k < 64; k++) { pane_t p; uintptr_t c = n - 8;
-                if (pane_get_raw(c, &p) && p.name[0]) { if (!ac_name_seen(seen, &ns, p.name)) fprintf(stderr, "[title] drawn: layout %lx pane %s%s\n", (unsigned long)a, p.name, p.vis ? "" : " (hidden)");
-                    if (p.vis && !strcmp(p.name, want)) hit = 1; }
-                if (rd(n + 8, &n, 8) != 8) break; } }
+            // the whole pane tree, 4 levels deep (12-10 phone run: the title's top panes are only all / N_menu_pos / mstxt, all hidden: the shown text is deeper).
+            //   A pane counts as shown only when it and every parent above it are visible
+            struct { uintptr_t pane; int depth, vis; } st[96]; int sp = 0; st[sp].pane = root; st[sp].depth = 0; st[sp++].vis = 1;
+            while (sp) { sp--; uintptr_t pp = st[sp].pane; int d = st[sp].depth, pv = st[sp].vis;
+                uintptr_t head = pp + 0x20, n; if (rd(pp + 0x28, &n, 8) != 8) continue;
+                for (int k = 0; n && n != head && k < 64; k++) { pane_t p; uintptr_t c = n - 8;
+                    if (pane_get_raw(c, &p) && p.name[0]) { int v = pv && p.vis;
+                        if (!ac_name_seen(seen, &ns, p.name)) fprintf(stderr, "[title] drawn: layout %lx depth %d pane %s%s\n", (unsigned long)a, d + 1, p.name, v ? "" : " (hidden)");
+                        if (v && !strcmp(p.name, want)) hit = 1;
+                        if (d + 1 < 4 && sp < 96) { st[sp].pane = c; st[sp].depth = d + 1; st[sp].vis = v; sp++; } }
+                    if (rd(n + 8, &n, 8) != 8) break; } } }
         if (!hit) { since = 0; continue; }
         if (!since) since = now_s();
         if (now_s() - since >= 1.0) { fprintf(stderr, "[title] %s showing for 1 s: A (Continue)\n", want); dm_input_press_frames(DM_BTN_A, 150000000ull, 4); return NULL; }
