@@ -89,8 +89,8 @@ static int pane_get_raw(uintptr_t a, pane_t *p);
 uint64_t dm_input_held(void);
 static int ac_name_seen(char seen[][25], int *ns, const char *n) { for (int i = 0; i < *ns; i++) if (!strcmp(seen[i], n)) return 1; if (*ns < 256) strcpy(seen[(*ns)++], n); return 0; }
 static void *ac_main(void *arg) {
-    (void)arg; const char *want = getenv("DM_AUTO_CONTINUE_PANE"); if (!want || !*want) want = "N_maintitle_00";
-    static char seen[256][25]; int ns = 0; double t0 = now_s(), since = 0;
+    (void)arg; const char *want = getenv("DM_AUTO_CONTINUE_PANE"); if (!want || !*want) want = "N_fx_in_01";   // (12-10 S25+, Shield 1.3.2: the title layout's shown panes N_dust_00 / N_effect_00 / N_r_00 / N_fx_in_01 come up ~20 s after audio starts, gone once the save loads)
+    static char seen[256][25]; int ns = 0, presses = 0; double t0 = now_s(), since = 0, last = 0;
     while (now_s() - t0 < 180) {
         usleep(250000);
         if (dm_input_held() & 0xffff) { fprintf(stderr, "[title] the player pressed a button: no automatic Continue\n"); return NULL; }
@@ -110,9 +110,11 @@ static void *ac_main(void *arg) {
                         if (v && !strcmp(p.name, want)) hit = 1;
                         if (d + 1 < 4 && sp < 96) { st[sp].pane = c; st[sp].depth = d + 1; st[sp].vis = v; sp++; } }
                     if (rd(n + 8, &n, 8) != 8) break; } } }
-        if (!hit) { since = 0; continue; }
+        if (!hit) { if (presses) { fprintf(stderr, "[title] the title is gone: the save loads\n"); return NULL; } since = 0; continue; }
         if (!since) since = now_s();
-        if (now_s() - since >= 1.0) { fprintf(stderr, "[title] %s showing for 1 s: A (Continue)\n", want); dm_input_press_frames(DM_BTN_A, 150000000ull, 4); return NULL; }
+        // (A once the title has shown 2 s; still showing 3 s later (the press came during the logo's entrance and was not taken): again, 3 presses at most)
+        if (now_s() - since >= 2.0 && now_s() - last >= 3.0) { if (presses == 3) return NULL;
+            fprintf(stderr, "[title] %s showing: A (Continue)%s\n", want, presses ? ", again" : ""); dm_input_press_frames(DM_BTN_A, 150000000ull, 4); presses++; last = now_s(); }
     }
     fprintf(stderr, "[title] no title pane %s within 3 minutes\n", want); return NULL;
 }
