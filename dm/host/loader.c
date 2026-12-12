@@ -926,21 +926,31 @@ static int galar_intro_skip(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: intro skip for %s: the opening ends at its first frame (DM_INTRO_SKIP)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2");
     return 1;
 }
-// Step pin (DM_STEP_PIN=1, a test switch for the stadium-crowd flicker at 60; off by default) for Sword and Shield 1.3.2. The game picks its step each frame from its
+// Step pin (on by default since 12-11, DM_STEP_PIN=0 leaves it out; first a test switch for the stadium-crowd flicker at 60) for Sword and Shield 1.3.2. The game picks its step each frame from its
 //   frame-time table (main+0x203eeb0: 16.7, 33.3, 50, 66.7, 83.3 ms) by an index it derives from its own measured CPU / GPU time (main+0x5df360 / main+0x5df4b0,
 //   CSEL W2 ... at +0x5df460 and +0x5df508). Only entry 1 (+0x203eeb8) is the step word the host feeds at 60 (hle_nvn.c vstep_tick); the other entries are the
 //   game's own. Pinned, both selects give index 1 (MOV W2, #1): the step is always that word -- 33.3 ms at the game's own 30, the host's real step at 60. Same
 //   addresses in Sword and Shield (this part of the code is not shifted)
+//   12-11 (Galar-Native-Android #399, slow motion after a gym battle at 30): on by default, not only with Dynamic. While the 60 fps patch is out (the title screen,
+//   and from a stadium crowd's load to the next field area, dm_fps_scene_file) the host feeds no step and the game chose its own entry from its measured times,
+//   which read short on this engine (GPU time about 0): the 16.67 ms entry at 30 fps, half speed with the counter at 30. Pinned, the step there is entry 1, the
+//   game's own 33.3 ms, as on the Switch; with the patch in it is the host's word as before. Left out only for the fixed-60 scheduler (swsh_sched), which picks
+//   its own index into the same table
+static int swsh_sched_wanted(void) {   // (swsh_sched's own test, before the game's words are checked)
+    const char *e = getenv("DM_SWSH_SCHED"), *ft = getenv("DM_FPS_TARGET");
+    if (e ? strcmp(e, "1") : !(ft && !strcmp(ft, "60"))) return 0;
+    return !getenv("DM_FPS_DYN");
+}
 int dm_step_pinned;   // (android_main.c: Dynamic chosen while playing takes effect at once only with the pin in)
 static int galar_step_pin(module_t *m, int64_t p0, int64_t p1) {
     const char *e = getenv("DM_STEP_PIN"); int64_t d;
-    if (e ? strcmp(e, "1") : !getenv("DM_FPS_DYN")) return 0;   // (on with Dynamic, 12-07: the step follows the hold; DM_STEP_PIN=0 leaves it out)
+    if (e ? strcmp(e, "1") : swsh_sched_wanted()) return 0;   // (DM_STEP_PIN=0 leaves it out, =1 puts it in even beside the scheduler)
     int gi = galar_shift(m, &d); if (!gi) return 0;
     uint64_t so[2] = { 0x5df460, 0x5df508 }; const uint32_t ow[2] = { 0x1a89c2c2u, 0x1a8bc122u }, nw = 0x52800022u;
     if (!words_are(m, p0, p1, so, ow, 2)) { LOG("[RED] %s: step pin not applied (the step code differs)", m->name); return 0; }
     for (int i = 0; i < 2; i++) memcpy(m->base + so[i], &nw, 4);
     dm_step_pinned = 1;
-    LOG("%s: step pin for %s: the game's step is always the step word (%s)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2", e ? "DM_STEP_PIN" : "Dynamic frame rate");
+    LOG("%s: step pin for %s: the game's step is always the step word (%s)", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2", e ? "DM_STEP_PIN" : getenv("DM_FPS_DYN") ? "Dynamic frame rate" : "the game's own 33.3 ms at 30");
     return 2;
 }
 // The game's own 60 Hz scheduler (fixed 60: DM_FPS_TARGET=60 without Dynamic; DM_SWSH_SCHED=0 keeps the patch below, =1 also asks for it) for Sword and Shield 1.3.2,
