@@ -45,8 +45,22 @@ static _Atomic int g_overflow_logged;
 static int g_untracked_clean;   // DM_NO_DIRTY=2 (the Android emulator's default): an untracked pool's textures count as unchanged after their first upload
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;   // Pool creation / destruction (guest threads, possibly concurrent) pick slots under a mutex; the page-fault handling path does not touch it
 static _Atomic uint64_t g_mp_calls, g_mp_pages, g_mp_ticks;   // This module's mprotect: call count, pages covered, time spent (mach timebase, safe in the page-fault path too)
+// Never a game code page (Arceus #172 / #186: main's last code page, main+0x32a5000, found read-only and not executable between executable ones, the game crashing
+//   at its next call there; this tracking makes pages read-only and gives them back read-write, without execute, so a range over a code page took it away).
+//   The pages of the game's modules' code are skipped (loader.c dm_code_span; async-signal-safe: a fixed table and mprotect)
+int dm_code_span(int i, uintptr_t *lo, uintptr_t *hi) __attribute__((weak));
+static _Atomic int g_code_skips;
+static void mprot_nocode(uintptr_t a, size_t len, int prot) {
+    uintptr_t e = a + len;
+    if (dm_code_span) for (int i = 0; a < e; i++) { uintptr_t lo, hi; if (!dm_code_span(i, &lo, &hi)) break;
+        if (hi <= a || lo >= e) continue;
+        atomic_fetch_add(&g_code_skips, 1);
+        if (lo > a) mprotect((void *)a, lo - a, prot);
+        a = hi; }
+    if (a < e) mprotect((void *)a, e - a, prot);
+}
 static void mp(uintptr_t a, size_t len, int prot) {
-    uint64_t t = mach_absolute_time(); mprotect((void *)a, len, prot);
+    uint64_t t = mach_absolute_time(); mprot_nocode(a, len, prot);
     atomic_fetch_add(&g_mp_ticks, mach_absolute_time() - t); atomic_fetch_add(&g_mp_calls, 1); atomic_fetch_add(&g_mp_pages, len >> g_shift);
 }
 
@@ -192,6 +206,8 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     } else {
         memset((void *)state, 0, np); memset((void *)gen, 0, np * sizeof *gen);
     }
+    if (dm_code_span) for (int i = 0; ; i++) { uintptr_t lo, hi; if (!dm_code_span(i, &lo, &hi)) break;   // (said: a later report names the range that reached game code)
+        if (lo < end && hi > base) { static _Atomic int said; if (atomic_fetch_add(&said, 1) < 4) LOG("[RED] dirty-page tracking: a range %p+%#zx reaches game code (module %d, %#lx..%#lx): those pages are left alone", mem, size, i, (unsigned long)lo, (unsigned long)hi); } }
     r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen;
     if (slot == n) atomic_store(&g_nr, n + 1);
     atomic_store_explicit(&r->live, 1, memory_order_release);
@@ -236,7 +252,7 @@ void nvn_dirty_freeze(const void *addr, size_t len, int wp) {
     atomic_store(&g_fz_owner, (uintptr_t)pthread_self()); atomic_store(&g_fz_hi, hi); atomic_store(&g_fz_lo, lo);
     while (atomic_load(&g_fz_act)) sched_yield();   // (each thread inside finishes a few atomics and at most one mprotect)
     g_fz_wp = wp;
-    if (wp) mprotect((void *)lo, hi - lo, PROT_READ);
+    if (wp) mprot_nocode(lo, hi - lo, PROT_READ);
 }
 // The pages under the frozen range read-only where some tracked range has them protected (state PROT, the texture tracking's), writable elsewhere, then the waiting
 //   threads go on. The new pages must have arrived read-only (nvn_vk.c moves them so): a PROT page is never writable for a moment, so no write to it goes unseen
@@ -251,7 +267,7 @@ void nvn_dirty_thaw(void) {
             if (pa < hi) for (int k = 0; k < (many ? n : ni) && !prot; k++) { range_t *r = rg(many ? k : idx[k]);
                 if (!live_at(many ? k : idx[k]) || pa < r->base || pa >= r->end) continue;
                 uint8_t st = atomic_load(&r->state[(pa - r->base) >> g_shift]); prot = st != PG_NONE; }
-            if (pa == hi || (rprot >= 0 && prot != rprot)) { if (rprot >= 0) mprotect((void *)run, pa - run, rprot ? PROT_READ : PROT_READ | PROT_WRITE); run = pa; }
+            if (pa == hi || (rprot >= 0 && prot != rprot)) { if (rprot >= 0) mprot_nocode(run, pa - run, rprot ? PROT_READ : PROT_READ | PROT_WRITE); run = pa; }
             rprot = prot;
         }
     }
