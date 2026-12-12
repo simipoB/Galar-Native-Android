@@ -333,7 +333,7 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
               (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0); return JNI_FALSE; } }
         { extern void dm_fps_cap40_set(int) __attribute__((weak)); if (cap40 >= 0 && &dm_fps_cap40_set) dm_fps_cap40_set(cap40); }
         { extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, dyn); }   // (the game step follows the hold: hle_nvn.c vstep_tick)
-        int t = dyn ? 60 : t30 ? 30 : v ? atoi(v) : 0; if (!v && !t30) { const char *a = getenv("DM_AUTO_FPS"); t = a && atoi(a) >= 60 ? 60 : 30; }   // (Auto: the phone profile's)
+        int t = dyn ? 60 : t30 ? 30 : v ? atoi(v) : 0; if (!v && !t30 && !dyn) { const char *a = getenv("DM_AUTO_FPS"); t = a && atoi(a) >= 60 ? 60 : 30; }   // (Auto: the phone profile's; not Sword / Shield's Auto on a 120 Hz screen, the 40 cap above, which the profile's 30 dropped to 30: S25+ 12-11)
         if (g_fps_guard > 0 && (t == 30 || t == 60)) { g_fps_guard = dyn || t == 30 ? 30 : 60; fprintf(stderr, "fps guard: now defends %d fps%s\n", g_fps_guard, dyn ? " (Dynamic: 60 where the phone can, the picture kept)" : ""); }
         if (&dm_fps_live && __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) && (t == 30 || t == 60)) {
             __atomic_store_n(&dm_fps_live, t, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
