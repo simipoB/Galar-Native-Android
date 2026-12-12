@@ -2501,7 +2501,10 @@ __attribute__((weak)) void nvn_vk_window_term(void);   // releases the swapchain
 static _Atomic int g_call_paused;
 JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeShotPrep(JNIEnv *env, jclass c) { (void)env; (void)c; touch_ui_hide(); }   // (a clean screenshot: GameActivity.java shot)
 JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeCallPause(JNIEnv *env, jclass c, jboolean on) {   // GameActivity.java callPoll: a call pauses the game and its sound
-    (void)env; (void)c; if (!g_started || atomic_exchange(&g_call_paused, on ? 1 : 0) == (on ? 1 : 0)) return;
+    (void)env; (void)c;
+    { static int keep = -1; if (keep < 0) { const char *e = getenv("DM_CALL_PAUSE"); keep = e && !strcmp(e, "0"); }   // DM_CALL_PAUSE=0: a call leaves the game running (tests on a phone in a voice chat)
+      if (keep) { static int said; if (on && !said++) fprintf(stderr, "call: on, the game goes on (DM_CALL_PAUSE=0)\n"); return; } }
+    if (!g_started || atomic_exchange(&g_call_paused, on ? 1 : 0) == (on ? 1 : 0)) return;
     fprintf(stderr, "call: %s\n", on ? "the game paused" : "the game goes on");
     if (on) { dm_focus_set(3); dm_audio_suspend(1); } else if (atomic_load(&g_window)) { dm_focus_set(1); dm_audio_suspend(0); }
 }
