@@ -152,6 +152,9 @@ static void init_dev(void) {
     if (N.props.apiVersion > app.apiVersion) { NLOG("Vulkan: the driver has %u.%u, the loader %u.%u: %u.%u used (extensions for the rest)", VK_API_VERSION_MAJOR(N.props.apiVersion),
         VK_API_VERSION_MINOR(N.props.apiVersion), VK_API_VERSION_MAJOR(app.apiVersion), VK_API_VERSION_MINOR(app.apiVersion), VK_API_VERSION_MAJOR(app.apiVersion), VK_API_VERSION_MINOR(app.apiVersion));
         N.props.apiVersion = app.apiVersion; }
+    static int test_api; { const char *e = getenv("DM_NR_VK_API"); int ma = 0, mi = 0;   // (a test switch, Galar #433: run a Vulkan 1.1 phone's path on a newer GPU)
+      if (e && sscanf(e, "%d.%d", &ma, &mi) == 2 && ma == 1 && mi >= 0 && mi <= 3 && VK_MAKE_API_VERSION(0, ma, mi, 0) < N.props.apiVersion) {
+          N.props.apiVersion = VK_MAKE_API_VERSION(0, ma, mi, 0); test_api = 1; NLOG("[RED] Vulkan %d.%d used, as on an older driver, without the dynamic rendering extension (DM_NR_VK_API, a test)", ma, mi); } }
     if (N.props.apiVersion < VK_API_VERSION_1_1) {   // (a Vulkan 1.0 GPU: the 1.1 queries by their extension names, or none: core features only below)
         nrv.vkGetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2)nrv.vkGetInstanceProcAddr(N.inst, "vkGetPhysicalDeviceFeatures2KHR");
         nrv.vkGetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)nrv.vkGetInstanceProcAddr(N.inst, "vkGetPhysicalDeviceProperties2KHR");
@@ -166,7 +169,7 @@ static void init_dev(void) {
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep); nrv.vkEnumerateDeviceExtensionProperties(N.pd, NULL, &ne, ep);
     const char *dext[24]; uint32_t nde = 0;
     int dynr13 = N.props.apiVersion >= VK_API_VERSION_1_3, dynr_ext = 0;
-    if (!dynr13) { if ((dynr_ext = has_ext(ep, ne, "VK_KHR_dynamic_rendering") && has_ext(ep, ne, "VK_KHR_depth_stencil_resolve") && has_ext(ep, ne, "VK_KHR_create_renderpass2")))
+    if (!dynr13) { if ((dynr_ext = !test_api && has_ext(ep, ne, "VK_KHR_dynamic_rendering") && has_ext(ep, ne, "VK_KHR_depth_stencil_resolve") && has_ext(ep, ne, "VK_KHR_create_renderpass2")))
                        { dext[nde++] = "VK_KHR_dynamic_rendering"; dext[nde++] = "VK_KHR_depth_stencil_resolve"; dext[nde++] = "VK_KHR_create_renderpass2"; }
                    else NLOG("no Vulkan 1.3 and no VK_KHR_dynamic_rendering (a Vulkan %u.%u driver): render passes for every pass", VK_API_VERSION_MAJOR(N.props.apiVersion), VK_API_VERSION_MINOR(N.props.apiVersion)); }
 #ifdef __ANDROID__
