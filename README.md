@@ -7,7 +7,7 @@
 **Pokémon Sword and Shield (Switch, update 1.3.2) running natively on Android.** This is not emulation. The game's own ARM64 code runs on the phone, and its graphics are drawn by a native Vulkan renderer.
 
 > [!CAUTION]
-> **Mali phones are not supported for now.** 1.2.0 is made for Snapdragon (Adreno), and its engine was only played on a Snapdragon phone. If 1.1.16 runs well on your Mali phone, stay on it: Android does not let you go back to an older version without uninstalling the app, which also removes its data. Export your save first if you try 1.2.0 anyway.
+> **Only Snapdragon (Adreno) and Exynos phones with an Xclipse GPU (2200, 1480 and newer) are supported.** Mali and PowerVR phones are not, and that includes older Exynos chips with a Mali GPU, MediaTek and Google Tensor. 1.2.0's engine was only played on a Snapdragon phone. If 1.1.16 runs well on your unsupported phone, stay on it: Android does not let you go back to an older version without uninstalling the app, which also removes its data. Export your save first if you try 1.2.0 anyway.
 
 > [!NOTE]
 > **Version 1.2.0** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). 1.1.16 was announced as the last release; 1.2.0 is an extra one on top of it, with a lot of work on speed, heat and crashes. There is no promise of more.
@@ -126,9 +126,7 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 **Graphics driver** (☰ → System → Graphics driver): the phone's own driver is the default and the safest choice. A driver package is optional, for speed or for a drawing problem on your phone:
 
 - **Adreno 6xx–8xx:** Mesa **Turnip** (often faster), or a newer Qualcomm driver package.
-- **Mali:** Mesa **PanVK**, when Arm's own driver shows a white or black screen (usually slower).
 - **Xclipse** (Exynos 2200 and newer): Mesa **RADV for Xclipse** (experimental), or a newer Samsung driver package.
-- **PowerVR:** no packages exist yet; the phone's own driver only.
 
 Choose the package's `.zip` in that menu; the app ships and downloads none. A package made for another GPU is refused. If a package does not load, fails the driver check, or closes the game twice while it starts, the app goes back to the phone's own driver by itself and the menu says why. Choosing the package again tries it again.
 
@@ -172,11 +170,8 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 | GPU | Driver | Status |
 | --- | --- | --- |
 | **Adreno 6xx–8xx** (Snapdragon 845 and later) | Qualcomm or Turnip | Plays. Locked 40 fps in the field on Adreno 830. Turnip helps with older Qualcomm drivers (#44). |
-| **Mali G57 / G68 / G77 / G78** | Stock or PanVK | Starts. The stock driver had rendering gaps (#32); try PanVK if you see them. |
-| **Mali G52 / G72 / G76** | Stock or PanVK | Low settings. |
-| **Mali G610–G925, Immortalis** | Stock or PanVK | Arm's own driver showed a white screen in earlier versions (#215, #227, #282, #311, #316). If 1.1 still does on your phone, use PanVK. |
+| **Mali, Immortalis, PowerVR** | – | Not supported. |
 | **Xclipse 540 / 940** | Stock | Earlier crashes fixed (#41, #45). Awaiting reports. |
-| **PowerVR** (Tensor G5 / G6) | Stock | Untested. |
 
 ## Known problems
 
@@ -189,7 +184,7 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 
 ## Reporting a problem
 
-Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (Adreno, Mali, Xclipse, PowerVR).
+Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (the Mali and PowerVR parts are for 1.1.16 and are no longer kept up).
 
 The issue page is closed, so ask for help elsewhere, for example in a community thread about Galar Native. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
 
