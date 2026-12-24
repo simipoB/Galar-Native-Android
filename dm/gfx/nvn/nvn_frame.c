@@ -13,6 +13,8 @@
 static _Atomic uint64_t t_sync_ns, t_acq_ns;   // the game's sync waits and acquire sleeps on any thread, never reset (nvn_work_own: taken out of the presenting thread's frame).
 //   Per process, not per thread (12-08): Sword / Shield acquire on one thread and present on another, so a per-thread count left the acquire sleep in the frame's work (~26 ms)
 #include "nvn_fstep.h"
+#include "../native/vsync_period.h"   // (vp_tick_hz)
+#include "nvn_hold.h"
 #include "../../host/front.h"
 #include "nvn_dirty.h"
 #include "vk_quirks.h"   // (Q_NVN_ASYNC: rq_on asks nvn_vk.c's table)
@@ -411,7 +413,7 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // Default (Mac)
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
 // (the waits inside the frame: the game's GPU sync waits, a free submission slot, the queue submissions, the swapchain image, the present queue; ms)
-typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms, w_sync, w_slot, w_sub, w_acq, w_pq, own, rw; unsigned pso, lib, up, rup; } lf_rec;   // own: the game thread's own work, rw: the replay thread's (G2')
+typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms, w_sync, w_slot, w_sub, w_acq, w_pq, cpu, own, rw; unsigned pso, lib, up, rup; } lf_rec;   // own: the game thread's own work, rw: the replay thread's (G2')
 static lf_rec g_lf[LFN];
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[longframe] %s", what); }   // Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
 extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
@@ -643,9 +645,10 @@ static int present_itv(const win_t *o) { int c = fps_step_cap(), k = atomic_load
 static uint64_t present_period(const win_t *o) {
     present_cfg(o);
     // the slot rate set after the first present (Sword / Shield's 120 Hz slots: the fps patch lands after the title's first frames): the tick follows it, else a hold of
-    //   3 / 4 slots was paced as 3 / 4 sixtieths (12-09 S25+: 40 / 30 shown as 20 / 15). DM_PRESENT_HZ still wins
+    //   3 / 4 slots was paced as 3 / 4 sixtieths (12-09 S25+: 40 / 30 shown as 20 / 15), and goes back to 60 while the patch is out. DM_PRESENT_HZ still wins
     { static int fixed = -1; if (fixed < 0) fixed = getenv("DM_PRESENT_HZ") != NULL;
-      if (!fixed && vstep_on() && dm_step_hz > 0 && g_hz != dm_step_hz) { LOG("[nvn] present tick %d -> %d Hz (the frame step's slots)", g_hz, dm_step_hz); g_hz = dm_step_hz; } }
+      static int fed; int on = vstep_on(), hz = fixed ? g_hz : vp_tick_hz(g_hz, on ? dm_step_hz : 0, &fed);
+      if (hz != g_hz) { LOG("[nvn] present tick %d -> %d Hz (%s)", g_hz, hz, on ? "the frame step's slots" : "the 60 fps patch is out"); g_hz = hz; } }
     int was = atomic_load(&g_game_itv), want = o->interval > 0 ? o->interval : 1;
     if (want != was) {
         atomic_store(&g_game_itv, want);
@@ -701,15 +704,25 @@ _Atomic int dm_fps_dyn;   // frame rate Dynamic: the game step follows the hold 
 // The frame rate the host aims at now (Sword / Shield's step controller: Turbo 60, the live 30, the 40 cap, else 60), for the native renderer's automatic resolution
 //   (nr_tex.c: its GPU budget follows it, so 60 chosen while playing or Turbo lowers the 3D resolution to hold 60, not 40). 0: no step controller (the other games), or
 //   the game's own 30 while the patch is out (title screen, stadium crowd): the caller keeps its own target
+// 40 on a screen that gives the game 60 Hz for now is shown as an even 30 (vstep_tick, nvn_hold.h): 30 then
+static _Atomic int g_slow_scr;   // 120 Hz slots on a screen at 60 Hz
 int dm_fps_goal(void) {
     if (!vstep_on()) return live_fps() == 30 ? 30 : 0;
     if (atomic_load(&dm_turbo)) return 60;
     if (live_fps() == 30) return 30;
-    return dm_step_hz == 120 && fps_cap40() ? 40 : 60;
+    return dm_step_hz == 120 && fps_cap40() ? (atomic_load(&g_slow_scr) ? 30 : 40) : 60;
 }
+extern int nr_vsync_get(uint64_t *vs, uint64_t *period) __attribute__((weak));   // native/nr_vsync.c
 static void vstep_tick(const win_t *o) {
-    static uint64_t prev, held[FSTEP_SLOTS_MAX + 1]; static int nlog;
-    const double v = 1e9 / dm_step_hz;
+    static uint64_t prev, held[FSTEP_SLOTS_MAX + 1]; static int nlog, per = 1;
+    // 120 Hz slots while the phone gives the app 60 Hz (its power saving, a screen set to 60; it moves by itself): 3 slots can not be shown there. The present takes two
+    //   refreshes, 33.3 ms, and with the step at 25 the 40 cap ran at 3/4 speed. So the controller counts in 60 Hz slots then (per: 120 Hz slots in one): 40 is an even
+    //   30 with a 33.3 ms step, "up to 60" and Turbo 60 or 30, as on a 60 Hz phone. After half a second at the new rate, and back the same way; no vsyncs: as at 120 Hz
+    { static hold_screen scr; uint64_t r = 0; int slow = 0;
+      if (dm_step_hz == 120) slow = hold_screen_slow(&scr, nr_vsync_get && nr_vsync_get(NULL, &r) ? r : 0, now_ns());
+      if (slow + 1 != per) { per = slow + 1; hold_rescale(&g_vs, per); atomic_store(&g_slow_scr, slow); static int said;
+          if (said < 40) { said++; LOG("[nvn] frame step: the screen's refresh is %.2f ms now: frames held %s", r / 1e6, slow ? "2 or 4 slots of 8.33 ms, never 3" : "2, 3 or 4 slots of 8.33 ms"); } } }
+    const double v = 1e9 * per / dm_step_hz;
     uint64_t st = g_fs_start ? g_fs_start : now_ns(), pw = g_fs_wait; g_fs_start = g_fs_wait = 0;
     double shown = prev ? (st - prev) / v : 0, gpu = 0; prev = st;
     for (uint64_t f = g_frame; f-- > 0 && g_frame - f <= 8;) { double g = mtl_gpu_ms(f); if (g >= 0) { gpu = g * 1e6 / v; break; } }
@@ -725,8 +738,8 @@ static void vstep_tick(const win_t *o) {
     // 12-10 (the owner: "let's just do 40 fps for Galar"): with the 40 cap (Auto / 40 on a 120 Hz screen) the hold stays at 3 slots, a fixed 40, no drop to 30
     //   (the drop was the vsync link's GPU starvation, nr_api.c rescue; once at 30 the controller never climbed back). Turbo and the live 30 as before
     int turbo = atomic_load(&dm_turbo), s120 = dm_step_hz == 120, fix40 = s120 && fps_cap40() && !turbo && live_fps() != 30,
-        kmin = turbo ? (s120 ? 2 : 1) : s120 ? (live_fps() == 30 ? 4 : fps_cap40() ? 3 : 2) : live_fps() == 30 ? 2 : 1, kmax = fix40 ? 3 : s120 ? 4 : 2;
-    int k0 = g_vs.k, n = nvn_fstep_next(&g_vs, shown, cost, kmin, kmax, 0);
+        kmin, kmax; hold_range(s120 ? per : 0, turbo, live_fps() == 30, fps_cap40(), &kmin, &kmax);
+    int k0 = g_vs.k, n = nvn_fstep_next(&g_vs, shown, cost, kmin, kmax, 0), k = g_vs.k * per;   // (k: the hold in slots of dm_step_hz)
     // The game's step: the 60 FPS mod's (Fl4sh's pchtxt for Sword / Shield 1.3.2, loader.c fps_patch), and nothing else: the interval-2 entry of the game's
     //   frame-time table holds one constant step, 1 / fps (16.67 ms; 33.33 ms while the live rate is 30), written when it changes; the rest of the table stays
     //   the game's own. The world and its animations move by the same step every frame (a step that followed real time, v0.73, moved them by 1-2-3 slots:
@@ -735,24 +748,26 @@ static void vstep_tick(const win_t *o) {
     // Frame rate Dynamic (dm_fps_dyn): the step follows the hold, 1 slot at 60, 2 at 30, so the world moves at its real speed whichever the phone holds (a constant
     //   1 / 60 at a 2-slot hold walked the player at half speed, S25+ 2026-11-20). The hold changes only after 3 late frames or a 30-frame trial, never frame by frame,
     //   so the step does not swing between frames (the pose swing of the real-time step, #190)
-    int mult = s120 ? (live_fps() == 30 ? 4 : atomic_load(&dm_fps_dyn) && g_vs.k >= 2 && g_vs.k <= 4 ? g_vs.k : 2)
+    int mult = s120 ? (live_fps() == 30 ? 4 : atomic_load(&dm_fps_dyn) && k >= 2 && k <= 4 ? k : 2)
                     : live_fps() == 30 && dm_step_hz == 60 ? 2 : atomic_load(&dm_fps_dyn) && dm_step_hz == 60 && g_vs.k >= 1 && g_vs.k <= 2 ? g_vs.k : 1;
     // 12-10 (the owner: "60 fps isn't supposed to break the game, match it, not double it"): turbo is 60 fps at the game's real speed, the step follows the hold
-    if (turbo) mult = g_vs.k >= 1 && g_vs.k <= 4 ? g_vs.k : 1;
+    if (turbo) mult = k >= 1 && k <= 4 ? k : 1;
     uint32_t ns = (uint32_t)((1000000000ull * (uint64_t)mult + (uint64_t)dm_step_hz - 1) / (uint64_t)dm_step_hz);
     // (photo mode's pause, photo.c: the word holds its paused step meanwhile; this one is written again once it lets go)
-    { static uint32_t last; if (dm_photo_step_hold && dm_photo_step_hold()) last = 0; else if (ns != last) { dm_guest_write_prepare(dm_step_word, 4); __atomic_store_n((uint32_t *)dm_step_word, ns, __ATOMIC_RELAXED); last = ns;
+    { static uint32_t last; static int said; int hold = dm_photo_step_hold && dm_photo_step_hold(), put = !hold && __atomic_load_n((uint32_t *)dm_step_word, __ATOMIC_RELAXED) != ns;   // (the word itself: the patch coming in again, after a stadium, puts its own 16.67 ms there)
+      if (put) { dm_guest_write_prepare(dm_step_word, 4); __atomic_store_n((uint32_t *)dm_step_word, ns, __ATOMIC_RELAXED); }
+      if (hold) last = 0; else if (ns != last || (put && said < 40)) { last = ns; said++;   // (a cheat that keeps writing the word must not fill the log)
           LOG("[nvn] game step: %.2f ms a frame%s", ns / 1e6, turbo ? " (turbo: 60 fps, real speed)" : atomic_load(&dm_fps_dyn) ? " (Dynamic: the step follows the hold)" : ", as the 60 FPS mod"); } }
-    atomic_store(&g_fs_k, g_vs.k); held[g_vs.k]++;
+    atomic_store(&g_fs_k, k); held[k]++;
     // game speed (12-11): the game time handed out (each frame's step) against real time since the last line: 1.000 = the world at its real speed at 60 / 40 / 30
     //   and with Turbo; under 1 when frames come later than their step (a phone that cannot hold even 30, long stalls)
     { static uint64_t gsum, t0, tl; uint64_t t = now_ns(); gsum += ns; if (tl && t - tl > 500000000ull) t0 = 0; tl = t;   // (a gap: the patch was out, start again)
       if (!t0) { t0 = t; gsum = 0; }
       else if (o->presents % 1800 == 0 && t > t0) { LOG("[nvn] game speed: %.3f of real time (game %.2f s in %.2f s; %s)", (double)gsum / (double)(t - t0), gsum / 1e9, (t - t0) / 1e9,
-                                                         turbo ? "Turbo" : fix40 ? "40 cap" : live_fps() == 30 ? "30" : "up to 60"); t0 = t; gsum = 0; } }
+                                                         turbo ? "Turbo" : fix40 ? (per == 2 ? "40 cap, 30 on the screen's 60 Hz" : "40 cap") : live_fps() == 30 ? "30" : "up to 60"); t0 = t; gsum = 0; } }
     if (k0 && g_vs.k != k0 && nlog < 40) LOG("[nvn] frame step: hold %d → %d slots of %.2f ms at present %llu (cost %.2f slots, GPU %.2f)%s", k0, g_vs.k, v / 1e6,
                                              (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : "");
-    if (o->presents % 1800 == 0) { LOG("[nvn] frame step: held 1 / 2 / 3 / 4 slots of %.2f ms %llu / %llu / %llu / %llu frames, %llu late", v / 1e6, (unsigned long long)held[1], (unsigned long long)held[2],
+    if (o->presents % 1800 == 0) { LOG("[nvn] frame step: held 1 / 2 / 3 / 4 slots of %.2f ms %llu / %llu / %llu / %llu frames, %llu late", v / per / 1e6, (unsigned long long)held[1], (unsigned long long)held[2],
                                        (unsigned long long)held[3], (unsigned long long)held[4], (unsigned long long)g_vs.late); memset(held, 0, sizeof held); }
 }
 // Scarlet / Violet at up to 60: the same controller as vstep_tick: 2 vsyncs (30 fps) while frames do not fit in one, 1 (60 fps) after a run that fits, never 3.
@@ -812,7 +827,7 @@ __attribute__((weak)) void mtl_pso_stats(uint64_t *draw, uint64_t *bg) { *draw =
 __attribute__((weak)) void mtl_pre_stats(uint64_t *budget, uint64_t *queue) { *budget = *queue = 0; }   // (nvn_vk.c: textures left to their first use)
 __attribute__((weak)) uint64_t mtl_prewarm_play_n(void) { return 0; }   // (nvn_vk.c: list pipelines the start-up prewarm handled while the game ran; a stamped start, perf-1124 S3, holds nothing, so its prewarm goes on through the first loads)
 __attribute__((weak)) void mtl_upload_fg_stats(uint64_t *n, uint64_t *ns) { *n = *ns = 0; }   // (nvn_vk.c: uploads the drawing threads waited for)
-static load_det g_ld; static pthread_mutex_t g_ld_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_ld_on; static _Atomic uint64_t g_ld_since, g_ld_n;
+static load_det g_ld; static pthread_mutex_t g_ld_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_ld_on; static _Atomic uint64_t g_ld_since, g_ld_n; static _Atomic int g_ld_bare = 1;   // (g_ld_bare: the last picture had next to no scene in it, LP_BARE)
 int dm_loading(void) { return atomic_load(&g_ld_on); }
 uint64_t dm_loading_since(void) { return atomic_load(&g_ld_since); }   // (CLOCK_MONOTONIC ns, 0 before the first load)
 uint64_t dm_loading_count(void) { return atomic_load(&g_ld_n); }      // loads seen so far (a poll that missed a short one sees this move)
@@ -833,9 +848,19 @@ static void ld_change(int r, uint64_t t) {
             (atomic_load(&g_st_sync_ns) - g_ls.sync0) / 1e9, (unsigned long long)(un - g_ls.up0), (uns - g_ls.upns0) / 1e6, (unsigned long long)(qb - g_ls.preb0), (unsigned long long)(qq - g_ls.preq0),
             (unsigned long long)(pd - g_ls.psod0), (unsigned long long)(pb - g_ls.psob0), (unsigned long long)(mtl_prewarm_play_n() - g_ls.pspw0), (unsigned long long)(sc - g_ls.scans0), (scn - g_ls.scan_ns0) / 1e6); }
 }
-static void ld_present(uint64_t draws) {
+// Reads that could have been a load and were not told as one (the Galar logs of 12-23 have doors and no load at all): the fewest draws a present had while the game read
+//   LD_MBS_ON or more, one line a burst. A black screen that still draws the reflection cubes (~108 draws) would show here as a floor above LD_DRAWS
+static void ld_burst(uint64_t t, uint64_t draws, uint64_t all) {   // (under g_ld_mu, after the detector's own look)
+    static uint64_t t0, last, lo, hi, n, ahi; static double peak; static unsigned said; double m = load_det_rate(&g_ld, t, dm_fs_read_bytes_now());
+    if (m >= LD_MBS_ON) { if (!t0) { t0 = t; lo = ~0ull; hi = n = ahi = 0; peak = 0; } last = t; n++; if (draws < lo) lo = draws; if (draws > hi) hi = draws; if (all > ahi) ahi = all; if (m > peak) peak = m; return; }
+    if (!t0 || t - last < 500000000ull) return;
+    if (last - t0 >= 300000000ull && said < 200 && !atomic_load(&g_ld_on)) { said++;
+        LOG("[load] reads of up to %.0f MB/s for %.2f s: %llu presents of %llu to %llu scene draws (at most %llu draws in all; a loading screen counts from %d presents under %d)", peak, (last - t0) / 1e9, (unsigned long long)n, (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)ahi, LD_PRESENTS, LD_DRAWS); }
+    t0 = 0;
+}
+static void ld_present(uint64_t draws, uint64_t all) {
     if (!&dm_fs_read_bytes) return;
-    uint64_t t = ld_now_ns(); pthread_mutex_lock(&g_ld_mu); int r = load_det_present(&g_ld, t, dm_fs_read_bytes_now(), draws); ld_change(r, t); pthread_mutex_unlock(&g_ld_mu);
+    uint64_t t = ld_now_ns(); pthread_mutex_lock(&g_ld_mu); int r = load_det_present(&g_ld, t, dm_fs_read_bytes_now(), draws); ld_change(r, t); ld_burst(t, draws, all); pthread_mutex_unlock(&g_ld_mu);
 }
 int dm_loading_poll(void) {   // android_main.c nativeLoading, every 500 ms: a frozen picture while the game reads
     if (!&dm_fs_read_bytes) return 0;
@@ -876,7 +901,7 @@ static uint64_t present_hold(uint64_t period, uint64_t *grid) {
     { static uint64_t said; if (g != period && g != said && period) { said = g; LOG("[nvn] frame grid %.3f ms: %llu refreshes of the display's %.3f ms (the game's own %.3f ms; DM_PACE_GRID=display)",
           g / 1e6, (unsigned long long)(g / (r ? r : 1)), r / 1e6, period / 1e6); } }
     if (grid) *grid = g;
-    return load_pace_period(load_pace_mode(), atomic_load(&g_ld_on), g, one);
+    return load_pace_period(load_pace_mode(), atomic_load(&g_ld_on) && atomic_load(&g_ld_bare), g, one);
 }
 // The present runs on the thread's own pthread stack, not the game's (hle_thread.c dm_on_thread_stack: vkAcquireNextImageKHR can attach the thread to Java; Arceus #194)
 static void present_texture(NVNqueue *q, NVNwindow *w, int idx);
@@ -920,7 +945,12 @@ static void present_texture(NVNqueue *q, NVNwindow *w, int idx) {
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
     uint64_t f = g_frame, ps, dr; mtl_stats(&ps, &dr);
     { extern uint64_t gr_draws_total(void) __attribute__((weak)); if (gr_draws_total) dr += gr_draws_total(); }   // (the game renderer's draws too, DM_GR=2: they reach no backend counter)
-    ld_present(dr - prev_draw);   // (the load detector: this present's draws)
+    // The load detector: this present's draws. With the game renderer, those with a depth buffer (the scene and its shadow maps): Sword / Shield's reflection cubes
+    //   and picture passes are ~150 draws a frame whatever is on screen, so a black screen never came under LD_DRAWS and no load was ever told (12-23).
+    //   DM_LOAD_COUNT=all: every draw, as before
+    { extern uint64_t gr_scene_draws_total(void) __attribute__((weak)); static uint64_t ps0; static int sc = -1;
+      if (sc < 0) { const char *e = getenv("DM_LOAD_COUNT"); sc = gr_scene_draws_total && !(e && !strcmp(e, "all")); }
+      uint64_t s = sc ? gr_scene_draws_total() : 0, all = dr - prev_draw; atomic_store(&g_ld_bare, !(sc && s) || s - ps0 < LP_BARE); ld_present(sc && s ? s - ps0 : all, all); ps0 = s; }   // (none ever counted: another renderer draws)
     if (nvn_real[0] || nvn_real[1]) {   // DM_NVN_PROF: record phase = time of all implemented functions except submit; submit phase = QueueSubmitCommands
         static unsigned isub = ~0u; static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
         if (isub == ~0u) for (isub = 0; isub < NVN_NFUNC && strcmp(nvn_names[isub], "nvnQueueSubmitCommands"); isub++) {}
@@ -974,7 +1004,7 @@ static void present_texture(NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@lib_new", (double)(lib_ - plib)); trow(f, "@pso_new", (double)(pso_ - ppso));
         {   // long-frame log: this frame's items are first recorded into the ring; whether to print is decided 8 frames later, once the GPU time has arrived (see below)
             static uint64_t plns, ppns, pup, prup, pub; uint64_t lns, pns, up, rup, ub; mtl_create_ns(&lns, &pns); mtl_pkg_stats(&up, &rup); ub = mtl_upload_bytes();
-            lf_rec *r = &g_lf[f % LFN]; r->f = f; r->fr = fr; r->nv = nv; r->own = own / 1e6; r->rw = rq_on() ? atomic_load(&g_nvn_replay_work_ns) / 1e6 : 0; r->t_s = (now_ns() - g_t0_ns) / 1e9; r->pso = (unsigned)(pso_ - ppso); r->lib = (unsigned)(lib_ - plib);
+            lf_rec *r = &g_lf[f % LFN]; r->f = f; r->fr = fr; r->nv = nv; r->own = own / 1e6; { static __thread uint64_t c0; uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); r->cpu = c0 ? (c - c0) / 1e6 : 0; c0 = c; } r->rw = rq_on() ? atomic_load(&g_nvn_replay_work_ns) / 1e6 : 0; r->t_s = (now_ns() - g_t0_ns) / 1e9; r->pso = (unsigned)(pso_ - ppso); r->lib = (unsigned)(lib_ - plib);
             r->make_ms = ((lns - plns) + (pns - ppns)) / 1e6; r->up = (unsigned)(up - pup); r->rup = (unsigned)(rup - prup); r->up_mb = (ub - pub) / 1048576.0; r->up_ms = up_ms;
             plns = lns; ppns = pns; pup = up; prup = rup; pub = ub;
             { extern _Atomic uint64_t g_st_slot_ns, g_st_submit_ns; static uint64_t psy, psl, psu; uint64_t sy = atomic_load(&g_st_sync_ns), sl = atomic_load(&g_st_slot_ns), su = atomic_load(&g_st_submit_ns);
@@ -992,10 +1022,10 @@ static void present_texture(NVNqueue *q, NVNwindow *w, int idx) {
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
           static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
           if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
-          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[640];
+          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[720];
               snprintf(b, sizeof b, "frame %llu (%.2f s) whole frame %.1f ms (game thread's own work %.1f, replay thread %.1f), submit+present %.1f ms, GPU %.1f ms; new pipelines %u + shader libraries %u, %.1f ms in all; texture uploads %u first + %u re-uploads, %.1f MB / %.1f ms; "
-                       "waits: GPU sync %.1f, submission slot %.1f, queue submit %.1f, image acquire %.1f, present queue %.1f ms",
-                       (unsigned long long)r->f, r->t_s, r->fr, r->own, r->rw, r->nv, g, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms, r->w_sync, r->w_slot, r->w_sub, r->w_acq, r->w_pq);
+                       "waits: GPU sync %.1f, submission slot %.1f, queue submit %.1f, image acquire %.1f, present queue %.1f ms; this thread on a core %.1f ms",
+                       (unsigned long long)r->f, r->t_s, r->fr, r->own, r->rw, r->nv, g, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms, r->w_sync, r->w_slot, r->w_sub, r->w_acq, r->w_pq, r->cpu);
               // Visibility: during the time a long frame "comes out late", what stays on screen is the previous frame; if the previous frame was a loading screen (or this frame itself is one), all the player sees is the loading screen staying a bit longer, with no motion interrupted
               dm_longframe_note(b); } }
         uint64_t g0, g1; if (frame_rec() && mtl_gpu_span(f - 8, &g0, &g1)) { trow(f - 8, "@gpu_beg_ms", (g0 - g_t0_ns) / 1e6); trow(f - 8, "@gpu_end_ms", (g1 - g_t0_ns) / 1e6); } }

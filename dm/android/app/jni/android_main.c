@@ -14,6 +14,8 @@
 #include <android_native_app_glue.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdbool.h>
+#include "power_pace.h"
 #include "../../../host/cpu_roles.h"   // (thread roles by the phone's cores: pin_update)
 #include "../../../host/cpu_topo.h"   // (topo_speed: pin_update)
 #include <errno.h>
@@ -339,6 +341,8 @@ void touch_ui_edit(void);
 // setenv (other threads read the environment meanwhile); the rest wait for the next start. Returns whether it took effect now
 static int g_bg_off = -1;   // DM_BACKGROUND=off: pause in the background (default: keep playing); the settings panel changes it at once
 static int bg_play(void) { if (g_bg_off < 0) { const char *e = getenv("DM_BACKGROUND"); g_bg_off = e && !strcmp(e, "off"); } return !g_bg_off; }
+static _Atomic int g_idle_off = -1, g_idle_drop;   // DM_IDLE_FPS (idle_frame): 1 off, -1 not read yet; g_idle_drop: the rate it would give back is forgotten
+static _Atomic int g_heat_drop;   // the frame rate was chosen: the heat hold (heat_fps_hold) forgets the rate it would give back, and counts its hot minute again
 extern int dm_fps_live __attribute__((weak));   // loader.c: the live frame-rate target (30 / 60), 0 when the start has none (another game, a fixed 90 / 120, DM_FPS_LIVE=0)
 static void window_rate(ANativeWindow *w);
 // GameMenu.java: why frame generation is not making pictures right now (nvn_vk.c nvn_vk_framegen_note: "", "paused:<fps>", "slow:<ms>", "off"), for the line under its choice
@@ -359,6 +363,7 @@ void dm_set_opmode(int m);   // (host/hle_oe.c)
 static int display_galar(void) { return !strcmp(DM_GAME_ID, "01008DB008C2C000") || !strcmp(DM_GAME_ID, "0100ABF008968000"); }
 static int display_mode(void) { const char *m = getenv("DM_DISPLAY_MODE"); return m && !strcmp(m, "quality") ? 1 : m && !strcmp(m, "performance") ? 2 : 0; }   // 0 Auto
 static int g_res_auto_now = -1;   // the automatic resolution on now (nr_auto_res; -1: as env.txt / the tier left DM_NR_RES_SCALE)
+static int g_pic_quality;   // Graphics -> Picture: Quality (DM_PICTURE=quality, picture_boot): the full picture held; heat lowers the frame rate before the resolution
 static int g_res_auto_ok;   // the quality tier gives this run the native renderer's automatic resolution when the 3D render scale slider is on Auto (quality_tier)
 static float g_user_cap = -1;   // the player's 3D render scale (the slider or the Graphics level's; -1 none), which Performance only ever goes under (Sword / Shield)
 // The budget tier (graphics_auto): the cap Graphics Low / Lowest set at start when the app picked that level for the phone and nobody set a cap of their own (0: none).
@@ -373,18 +378,22 @@ JNIEXPORT jbyteArray JNICALL Java_com_nxnative_GameMenu_nativeCheatInfo(JNIEnv *
 }
 JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env, jclass c, jstring jk, jstring jv) {
     (void)c; const char *k = (*env)->GetStringUTFChars(env, jk, NULL), *v0 = (*env)->GetStringUTFChars(env, jv, NULL); const char *v = *v0 ? v0 : NULL; int now = 1;
+    if (!strcmp(k, "DM_FPS_TARGET") || (!strcmp(k, "DM_POWER") && v && !strcmp(v, "saver"))) atomic_store(&g_idle_drop, 1);   // (the rate is the player's again: nothing to give back)
+    if (!strcmp(k, "DM_FPS_TARGET")) atomic_store(&g_heat_drop, 1);   // (not for Battery saver: a chosen 60 stays held at 30 under it, and must come back)
     if (!strcmp(k, "DM_BACKGROUND")) g_bg_off = v && !strcmp(v, "off");
+    else if (!strcmp(k, "DM_IDLE_FPS")) atomic_store(&g_idle_off, v && !strcmp(v, "0"));   // live
     else if (!strcmp(k, "DM_POWER")) {   // live: the guard and the hint read it each time; on, a frame rate on Auto at 60 goes to 30 at once
         int on = v && !strcmp(v, "saver"); if (on) setenv("DM_POWER", v, 1); else unsetenv("DM_POWER"); atomic_store(&g_power_saver, on);
         const char *ft = getenv("DM_FPS_TARGET"); int chose60 = ft && atoi(ft) >= 60 && !getenv("DM_AUTO_FPS_SET");
         if (on && !chose60 && &dm_fps_live && __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) == 60) { __atomic_store_n(&dm_fps_live, 30, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window)); }
         fprintf(stderr, "power: %s, set while playing\n", on ? "battery saver" : "balanced"); }
     else if (!strcmp(k, "DM_FPS_TARGET")) {   // 30 / 60 at once with the live frame rate (the hold limit, the window's rate, the display pacing); otherwise the next start
-        int dyn = v && !strcmp(v, "dyn"), cap40 = -1, t30 = 0;
+        int dyn = v && !strcmp(v, "dyn"), cap40 = -1, t30 = 0, later = 0;
         // Sword / Shield (12-11): Auto and 40 are the 40 cap on a 120 Hz screen (60 / 40 / 30 slots with the cap at 3), 30 without one; 60 ("dyn") lifts the cap. They
         //   switch while playing as 30 / 60 do: Auto read the phone profile's 30 and dropped a 40 fps game to 30, and 60 stayed capped at 40 until the next start
         if (display_galar()) { const char *sl = getenv("DM_FPS_SLOTS"); int s120 = sl && atoi(sl) == 120, forty = !v || !strcmp(v, "40");
-            if (forty && s120) { dyn = 1; cap40 = 1; } else if (dyn) cap40 = 0; else if (forty) t30 = 1; }
+            if (forty && s120) { dyn = 1; cap40 = 1; } else if (dyn) cap40 = 0;
+            else if (forty) { t30 = 1; const char *hz = getenv("DM_DISPLAY_HZ"); later = hz && strstr(hz, "120"); } }   // (started at 30: the 120 Hz slots 40 needs are put in at a start, 30 until then)
         { extern int dm_step_pinned __attribute__((weak));   // (Sword / Shield: Dynamic needs the step pin, put in at load: without it, from the next start)
           if (dyn && display_galar() && !(&dm_step_pinned && dm_step_pinned)) { fprintf(stderr, "frame rate: %s from the next start (the step pin goes in at load)\n", cap40 == 1 ? "40" : "Dynamic");
               (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0); return JNI_FALSE; } }
@@ -396,9 +405,14 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
             __atomic_store_n(&dm_fps_live, t, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
             fprintf(stderr, "frame rate: %d fps, switched while playing\n", t);
         } else now = 0;
+        if (later) now = 0;
     }
     else if (!strcmp(k, "DM_GYRO")) { extern _Atomic int dm_gyro_mode; atomic_store(&dm_gyro_mode, v && !strcmp(v, "on") ? 2 : v && !strcmp(v, "aim") ? 1 : 0); }
     else if (!strcmp(k, "DM_TOUCH_OPACITY") || !strcmp(k, "DM_TOUCH_SIZE") || !strcmp(k, "DM_TOUCH_GESTURES") || !strcmp(k, "DM_TOUCH_CAM_SENS") || !strcmp(k, "DM_TOUCH_CAMERA") || !strcmp(k, "DM_TOUCH_RSTICK") || !strcmp(k, "DM_TOUCH_FADE") || !strcmp(k, "DM_TOUCH_HAPTIC") || !strcmp(k, "DM_TOUCH_L3R3") || !strcmp(k, "DM_TOUCH_STICKS") || !strcmp(k, "DM_TOUCH_EDGE_RUN") || !strcmp(k, "DM_TOUCH_RIDE_SWIPE") || !strcmp(k, "DM_TOUCH_MENU")) touch_ui_setting(k, v);
+    else if (!strcmp(k, "DM_AIM_SENS")) { extern _Atomic int dm_aim_pct; atomic_store(&dm_aim_pct, v ? atoi(v) : 100); }
+    else if (!strcmp(k, "DM_GYRO_SENS")) { extern _Atomic int dm_gyro_pct; atomic_store(&dm_gyro_pct, v ? atoi(v) : 0); }
+    else if (!strcmp(k, "DM_INVERT_CAM")) { extern _Atomic int dm_invert; atomic_store(&dm_invert, v ? (strchr(v, 'x') ? 1 : 0) | (strchr(v, 'y') ? 2 : 0) : 0); }
+    else if (!strcmp(k, "DM_RUMBLE_LEVEL")) {}   // (GameActivity.rumble reads it)
     else if (!strcmp(k, "DM_RUMBLE")) { touch_ui_setting(k, v); now = 0; }
     // the 3D render scale (☰ → Graphics → 3D render scale; hle_resscale.c's cap on the game's own scale, Sword / Shield): live. Auto = what the Graphics level gives
     //   (Lowest 0.50, Low 0.55, else none) and the heat guard steps it; a percentage is held, and the guard leaves it alone (graphics_auto: DM_RES_CAP set)
@@ -409,7 +423,7 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
             extern void dm_res_cap_set(float) __attribute__((weak)); extern int dm_res_scale_ready(void);
             float u = g_user_cap > 0 ? g_user_cap : 1.0f, c = display_cap(u);
             if (m == 2) { char b[16]; snprintf(b, sizeof b, "%.3f", c); setenv("DM_RES_CAP", b, 1); }
-            else if (g_user_cap > 0 && g_user_cap < 1.0f) { char b[16]; snprintf(b, sizeof b, "%.2f", g_user_cap); setenv("DM_RES_CAP", b, 1); } else unsetenv("DM_RES_CAP");
+            else if ((g_user_cap > 0 && g_user_cap < 1.0f) || g_pic_quality) { char b[16]; snprintf(b, sizeof b, "%.2f", u); setenv("DM_RES_CAP", b, 1); } else unsetenv("DM_RES_CAP");   // (Picture: Quality: its 100 % stays held)
             if (&dm_res_cap_set && dm_res_scale_ready()) dm_res_cap_set(c); else now = 0;
             fprintf(stderr, "mode: %s: 3D render scale %.0f %% (TV mode kept), set while playing\n", m == 2 ? "performance" : m == 1 ? "quality" : "auto", c * 100);
         } else {
@@ -431,7 +445,8 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         float c = v ? (float)atof(v) : 0; const char *g = getenv("DM_GRAPHICS");
         if (c >= 0.35f && c <= 1.0f) { setenv("DM_RES_CAP", v, 1); g_lvl_cap = 0; }
         else { unsetenv("DM_RES_CAP"); c = g && !strcmp(g, "lowest") ? 0.50f : g && !strcmp(g, "low") ? 0.55f : 1.0f;
-               if (g_lvl_cap0 > 0) { char b[16]; snprintf(b, sizeof b, "%.2f", g_lvl_cap0); setenv("DM_RES_CAP", b, 1); g_lvl_cap = c = g_lvl_cap0; } }   // (Auto: the budget tier again)
+               if (g_lvl_cap0 > 0) { char b[16]; snprintf(b, sizeof b, "%.2f", g_lvl_cap0); setenv("DM_RES_CAP", b, 1); g_lvl_cap = c = g_lvl_cap0; }   // (Auto: the budget tier again)
+               if (g_pic_quality && !getenv("DM_RES_CAP")) setenv("DM_RES_CAP", "1.00", 1); }   // (Picture: Quality: Auto is the full 100 %, held)
         atomic_fetch_add(&g_lvl_gen, 1);
         g_user_cap = c; c = display_cap(c);   // (Mode: Performance keeps it at the 720p step at most)
         if (display_cap(1.0f) < 1.0f) { char b[16]; snprintf(b, sizeof b, "%.3f", c); setenv("DM_RES_CAP", b, 1); }   // (held: Auto's guard leaves it alone)
@@ -447,7 +462,7 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
     else if (!strcmp(k, "DM_SCALER")) { extern volatile int dm_scaler_mode; extern volatile float dm_scaler_sharpness; if (!v || !*v) v = getenv("DM_AUTO_SCALER"); dm_scaler_mode = v && !strcmp(v, "sgsr") ? 1 : v && !strcmp(v, "fsr") ? 3 : v && !strcmp(v, "smooth") ? 2 : 0;   // (Auto: the app's pick)
         // (a start on Smooth left the sharpness at -1, "off": Sharp chosen after it then drew the plain stretch until the next start. The player's Sharpness, or 0.7)
         if (dm_scaler_mode != 2 && dm_scaler_sharpness < 0) { const char *sh = getenv("DM_SCALER_SHARPNESS"); float f = sh && *sh ? (float)atof(sh) : 0.7f; dm_scaler_sharpness = f >= 0 && f <= 2 ? f : 0.7f; } }
-    else if (!strcmp(k, "DM_FRAMEGEN")) { extern volatile int dm_framegen_mode; dm_framegen_mode = v && (!strcmp(v, "on") || !strcmp(v, "1")) ? 1 : v && !strcmp(v, "debug") ? 2 : v && !strcmp(v, "lsfg") ? 3 : 0; window_rate(atomic_load(&g_window));   // nvn_vk.c present_window_locked
+    else if (!strcmp(k, "DM_FRAMEGEN")) { extern volatile int dm_framegen_mode; dm_framegen_mode = v && (!strcmp(v, "on") || !strcmp(v, "1")) ? 1 : v && !strcmp(v, "debug") ? 2 : v && !strcmp(v, "lsfg") ? 3 : v && !strcmp(v, "zerofg") ? 4 : 0; window_rate(atomic_load(&g_window));   // nvn_vk.c present_window_locked
         window_rate(atomic_load(&g_window)); }   // (Android is told the doubled rate, or the game's own again)
     else if (!strcmp(k, "DM_LSFG_MULT")) { extern volatile int dm_lsfg_mult; int m = v ? atoi(v) : 0; dm_lsfg_mult = m >= 2 && m <= 4 ? m : 0; }   // nvn_vk.c lsfg_mult: 0 auto
     else if (!strcmp(k, "DM_SCALER_SHARPNESS")) { extern volatile float dm_scaler_sharpness; float f = !v || !strcmp(v, "sharp") ? 0.7f : !strcmp(v, "smooth") ? -1.0f : (float)atof(v); dm_scaler_sharpness = f > 2 ? 2 : f;
@@ -471,6 +486,10 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
             dm_rtc_set_offset_seconds(off);
         } else now = 0;
     }
+    else if (!strcmp(k, "DM_GR_VRS")) {   // Graphics -> Effects shading (gr_vk.c DM_GR_VRS): Auto / Lighter switch while playing; a device made without the shading rate takes it from the next start
+        extern int gr_vk_vrs_live(const char *) __attribute__((weak));
+        if (v) setenv("DM_GR_VRS", v, 1); else unsetenv("DM_GR_VRS");
+        now = gr_vk_vrs_live ? gr_vk_vrs_live(v) : 0; }
     else if (!strcmp(k, "DM_LDN")) {
         extern void dm_ldn_set_mode(const char *) __attribute__((weak));
         if (&dm_ldn_set_mode) dm_ldn_set_mode(v); else now = 0;
@@ -615,7 +634,7 @@ void dm_crash_log_copy(void) {   // from the crash handler: open / read / write 
     if (in >= 0 && out >= 0) while ((n = read(in, b, sizeof b)) > 0) if (write(out, b, (size_t)n) != n) break;
     if (in >= 0) close(in); if (out >= 0) close(out);
 }
-void dm_crash_note(int in_game) { if (g_boot_fd >= 0) { static const char m[] = "crashed\n", g[] = "crashed in the game's code\n"; if (in_game) (void)!write(g_boot_fd, g, sizeof g - 1); else (void)!write(g_boot_fd, m, sizeof m - 1); } }
+void dm_crash_note(int in_game) {  if (g_boot_fd >= 0) { static const char m[] = "crashed\n", g[] = "crashed in the game's code\n"; if (in_game) (void)!write(g_boot_fd, g, sizeof g - 1); else (void)!write(g_boot_fd, m, sizeof m - 1); } }
 const char *nvn_vk_gpu_name(void) __attribute__((weak));
 static void notice(const char *kind, const char *text) {
     char p[1200]; snprintf(p, sizeof p, "%s/notice.txt", g_files); FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\t%s\n", kind, text); fclose(f); }
@@ -724,7 +743,7 @@ static void window_rate(ANativeWindow *w) {
     // frame generation (DM_FRAMEGEN, nvn_vk.c) shows two pictures a game frame: told as 30, Android showed this app only every other one (measured on a Galaxy S25+:
     //   300 of 600 pictures in 10 s, 33.4 ms apart)
     { extern volatile int dm_framegen_mode; int fg = dm_framegen_mode; const char *f = getenv("DM_FRAMEGEN");
-      if (fg < 0) fg = f && (!strcmp(f, "on") || !strcmp(f, "1") || !strcmp(f, "debug") || !strcmp(f, "lsfg"));
+      if (fg < 0) fg = f && (!strcmp(f, "on") || !strcmp(f, "1") || !strcmp(f, "debug") || !strcmp(f, "lsfg") || !strcmp(f, "zerofg"));
       if (fg) rate = 120.0f; }   // (not the doubled rate itself: at 60 Hz every picture must make its own refresh with no slack, and a tenth of them missed it; at 120 each has a timed slot)
     // libnativewindow: setFrameRateWithChangeStrategy (Android 12+, ALWAYS: the display switches modes even when the switch is not seamless, so a 144 Hz screen goes
     // to 120 for 30 / 60 fps), else setFrameRate (Android 11); looked up, so a system without them only skips this
@@ -883,6 +902,7 @@ static void device_profile(void) {
 #include "quality_tier.h"   // the game-side quality settings by the phone's tier (tests/t_quality_tier.c)
 #include "calib.h"   // the performance calibration (menu: Calibrate performance; tests/t_calib.c)
 static int g_qt_tier = -1;   // the quality tier this run has (quality_tier below): what a calibration steps from
+static _Atomic int g_loads;   // loading screens so far (DeviceCheck.java)
 static _Atomic int g_load_seen;   // a loading screen showed since the calibration's last window (nativeLoading)
 static void cal_key(char *k, size_t n) {   // what a calibration was measured on: the chip and the graphics driver (an update keeps it)
     char model[PROP_VALUE_MAX] = ""; __system_property_get("ro.soc.model", model); const char *drv = getenv("DM_VK_DRIVER");
@@ -1261,22 +1281,41 @@ static void rm_tree(const char *p) {
     rmdir(p);
 }
 static int auto_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-static void save_auto_backup(void) {
+uint64_t dm_fs_commit_count(void) __attribute__((weak));
+static int save_auto_backup_at(const char *why);
+static void save_auto_backup(void) { save_auto_backup_at("boot"); }
+// why: the log's prefix (boot, or play: the backups while playing, save_backup_loop). 1 = a backup made
+static int save_auto_backup_at(const char *why) {
+    int made = 0; uint64_t c0 = dm_fs_commit_count ? dm_fs_commit_count() : 0;
     const char *sv = getenv("DM_SAVE"); char own[1100]; if (!sv) { snprintf(own, sizeof own, "%s/save", g_prof); sv = own; }
-    if (!dir_has_files(sv)) return;
-    char *names[64]; int n = 0; DIR *d = opendir(g_prof); if (!d) return; struct dirent *e;
+    if (!dir_has_files(sv)) return 0;
+    char *names[64]; int n = 0; DIR *d = opendir(g_prof); if (!d) return 0; struct dirent *e;
     while ((e = readdir(d)) && n < 64) if (!strncmp(e->d_name, "save.auto-", 10)) names[n++] = strdup(e->d_name);
     closedir(d); qsort(names, (size_t)n, sizeof *names, auto_cmp);   // (yyyymmdd-hhmmss: the names sort by time)
     char q[1400]; struct stat bs;
-    if (n) { snprintf(q, sizeof q, "%s/%s", g_prof, names[n - 1]); if (!stat(q, &bs) && tree_newest(sv) <= bs.st_mtime) { fprintf(stderr, "boot: save backups: the save is unchanged since %s\n", names[n - 1]); goto out; } }
+    if (n) { snprintf(q, sizeof q, "%s/%s", g_prof, names[n - 1]); if (!stat(q, &bs) && tree_newest(sv) <= bs.st_mtime) { fprintf(stderr, "%s: save backups: the save is unchanged since %s\n", why, names[n - 1]); goto out; } }
     { time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); char tmp[1400];
       snprintf(q, sizeof q, "%s/save.auto-%04d%02d%02d-%02d%02d%02d", g_prof, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
       snprintf(tmp, sizeof tmp, "%s/save.autotmp", g_prof); rm_tree(tmp); int files = 0;
-      if (!cp_tree(sv, tmp, &files) || rename(tmp, q)) { rm_tree(tmp); fprintf(stderr, "boot: [RED] save backups: copying the save failed (errno %d)\n", errno); goto out; }
-      fprintf(stderr, "boot: save backups: the save (%d files) kept as %s\n", files, strrchr(q, '/') + 1); }
-    for (int i = 0; i + 7 < n; i++) { snprintf(q, sizeof q, "%s/%s", g_prof, names[i]); rm_tree(q); }   // (with the new one: the newest 8)
+      int ok = cp_tree(sv, tmp, &files);
+      if (ok && dm_fs_commit_count && dm_fs_commit_count() != c0) { rm_tree(tmp); fprintf(stderr, "%s: save backups: the game saved during the copy: next time\n", why); goto out; }   // (a commit swapped the folder mid-copy: a mix, not kept)
+      if (!ok || rename(tmp, q)) { rm_tree(tmp); fprintf(stderr, "%s: [RED] save backups: copying the save failed (errno %d)\n", why, errno); goto out; }
+      made = 1; fprintf(stderr, "%s: save backups: the save (%d files) kept as %s\n", why, files, strrchr(q, '/') + 1); }
+    for (int i = 0; i + 11 < n; i++) { snprintf(q, sizeof q, "%s/%s", g_prof, names[i]); rm_tree(q); }   // (with the new one: the newest 12, start and play backups together)
 out:
     for (int i = 0; i < n; i++) free(names[i]);
+    return made;
+}
+// Backups while playing (12-22, after Peanuts Native's SaveGuard): once a minute, when the game has committed a save since the last backup and the last one is
+//   DM_SAVE_BACKUP_MIN minutes old (20; 0: off), the committed save is copied as another save.auto-* (the menu's Save backups lists them). A long session then
+//   loses at most that much to a save gone bad. The lowest priority; the copy is a few MB
+static void *save_backup_loop(void *arg) {
+    (void)arg; setpriority(PRIO_PROCESS, 0, 19);
+    const char *e = getenv("DM_SAVE_BACKUP_MIN"); int min = e && *e ? atoi(e) : 20; if (min <= 0 || !dm_fs_commit_count) return NULL;
+    uint64_t seen = dm_fs_commit_count(); time_t last = time(NULL);
+    for (;;) { sleep(60); uint64_t c = dm_fs_commit_count(); if (c == seen || time(NULL) - last < (time_t)min * 60) continue;
+        if (save_auto_backup_at("play")) { seen = c; last = time(NULL); } else if (dm_fs_commit_count() == c) seen = c; }   // (unchanged or failed: wait for the next commit; saved mid-copy: try again in a minute)
+    return NULL;
 }
 static int g_save_imported;   // a save archive was installed into the app's folder at this start: with the save in Documents, it is copied there
 static void save_place(void) {
@@ -1351,6 +1390,16 @@ static const char *thermal_text(char *buf, size_t n) {
 // The performance calibration's windows (nvn_frame.c tsummary, every 300 frames): calibrate.req (the menu) starts one; after calib.h's windows of play it writes
 //   calibration.txt (the next start's tier) and calibrate.done ("<tier before> <tier> <fps> <cpu> <gpu> <frame> <gpu known> <cpu bound>", GameActivity shows it)
 static struct calib g_cal; static int g_cal_on;
+// "Test this phone" (DeviceCheck.java): frames shown, of them uneven, the last GPU time, loading screens, the heat status, the live target
+JNIEXPORT jdoubleArray JNICALL Java_com_nxnative_DeviceCheck_nativeStats(JNIEnv *env, jclass c) {
+    (void)c; extern _Atomic uint64_t g_nr_shown_total __attribute__((weak)), g_nr_uneven_total __attribute__((weak)); extern double nr_gpu_last_ms(void) __attribute__((weak));
+    if (!&g_nr_shown_total || !&g_nr_uneven_total) return NULL;
+    int th = -1; { char tb[96]; if (!g_th_st) thermal_text(tb, sizeof tb); if (g_th_mgr && g_th_st) th = g_th_st(g_th_mgr); }
+    extern int dm_fps_goal(void) __attribute__((weak)); int goal = dm_fps_goal ? dm_fps_goal() : 0;   // (Sword / Shield: 40 is a cap over a live 60)
+    double v[6] = { (double)atomic_load(&g_nr_shown_total), (double)atomic_load(&g_nr_uneven_total), nr_gpu_last_ms ? nr_gpu_last_ms() : -1, atomic_load(&g_loads), th,
+                    goal > 0 ? goal : &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 0 };
+    jdoubleArray r = (*env)->NewDoubleArray(env, 6); if (r) (*env)->SetDoubleArrayRegion(env, r, 0, 6, v); return r;
+}
 void dm_calib_window(double cpu, double gpu, double frame) {
     char req[1200]; snprintf(req, sizeof req, "%s/calibrate.req", g_files);
     if (!g_cal_on) {
@@ -1389,7 +1438,10 @@ static int heat_now(int saver, float cs, int *calm) {
     //   automatic resolution already steps down when the GPU's time is over its budget; the status, the headroom and a limit under 25 % still count.
     //   DM_HEAT_CAP_NATIVE=1: the limit counts as before
     { static int keep = -1; if (keep < 0) { const char *e = getenv("DM_HEAT_CAP_NATIVE"); const char *r = getenv("DM_RENDERER"); keep = (e && !strcmp(e, "1")) || !(r && !strcmp(r, "native")); }
-      if (!keep && cs >= 0.25f) cs = 1.0f; }
+      if (!keep && cs >= 0.25f) cs = 1.0f;
+      // (12-23) nor is a lower one while the phone says it is cool: the S26+ parks its GPU at 17 to 22 % during a light 30 fps start (status 0, headroom 0.74,
+      //   35 C), and the picture went to 65 % for it. It counts with the status raised, the headroom from 0.85, or no headroom to read
+      if (!keep && st <= 0 && hr == hr && hr >= 0 && hr < 0.85f) cs = 1.0f; }
     int why = heat_check(&h, st, hr, cs, saver, sus, calm);
     g_heat_st = st; g_heat_hr = hr == hr ? hr : -1.0f;
     // the automatic resolution's budget (nr_tex.c nr_res_heat): full under 0.7 of the headroom, down to 70 % at 0.95; no headroom here: 85 % from status light.
@@ -1679,18 +1731,45 @@ static float gpu_cap_share(void) {
     if (cap <= 0 || top <= 0) { ok = 0; fprintf(stderr, "heat: the GPU's clock limit cannot be read here (not Adreno, or not allowed): Android's thermal status alone\n"); return -1; }
     return (float)cap / (float)top;
 }
+// The frame-rate hold under heat (12-22, after Peanuts Native's thermal governor, vka_thermgov.h stage 3): the resolution steps alone left a phone that stays hot
+//   running 40 / 60 into the thermal engine's own clock cap (the S25+ at 160 MHz, 20 fps, 11-20). Hot at every check for 60 s with the live target above 30: 30 is
+//   held (dm_fps_live, as Battery saver does); calm for 2 min: the rate before it again, only if nothing else changed it meanwhile. Called once a check (5 s) with that
+//   check's reading. DM_HEAT_FPS=0: off
+_Atomic int dm_heat_level;   // nr_gpufloor.c: the GPU clock floor's top (0 normal, 1 hot: at most 50 %, 2 battery saver: off), set at each check below
+static void heat_fps_hold(int hot, int calm) {
+    atomic_store(&dm_heat_level, power_saver() ? 2 : hot ? 1 : 0);
+    static int off = -1, hot_n, calm_n, held_from; if (off < 0) { const char *e = getenv("DM_HEAT_FPS"); off = e && !strcmp(e, "0"); }
+    if (off || !&dm_fps_live) return;
+    if (atomic_exchange(&g_heat_drop, 0)) { held_from = 0; hot_n = 0; }   // (the player chose a rate since)
+    int live = __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED);
+    hot_n = hot ? hot_n + 1 : 0; calm_n = calm && !hot ? calm_n + 1 : 0;
+    if (!held_from && hot_n >= 12 && live > 30) {
+        held_from = live; __atomic_store_n(&dm_fps_live, 30, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
+        fprintf(stderr, "heat: hot for a minute (thermal status %d, headroom %.2f): 30 fps held until it cools (was %d)\n", g_heat_st, (double)g_heat_hr, live);
+    } else if (held_from && calm_n >= 24 && !power_saver()) {   // (Battery saver on: the rate is remembered until it is off)
+        if (live == 30) { __atomic_store_n(&dm_fps_live, held_from, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
+            fprintf(stderr, "heat: calm for 2 minutes: %d fps again\n", held_from); }
+        held_from = 0; hot_n = 0;
+    }
+}
 static void heat_guard(void) {
     static int off = -1, on, calm_n; if (off < 0) { const char *e = getenv("DM_HEAT_GUARD"); off = e && !strcmp(e, "0"); }
     if (off || !g_th_mgr || !g_th_st) return;
     // (the trigger: heat_now, three checks in a row, read every check so a scene at the game's full size does not break the count; battery saver: heat counts
     //   sooner; the GPU held below 60 % of its top clock counts as hot whatever the status says)
     float cs = gpu_cap_share(); int calm, hot = heat_now(power_saver(), cs, &calm) != 0;
+    heat_fps_hold(hot, calm);
     if (!dm_res_scale_ready() || !dm_res_scale_applies()) return;
     calm_n = calm ? calm_n + 1 : 0;
+    // Picture: Quality: the heat hold's 30 fps comes first (heat_fps_hold above, a minute hot); only a phone still hot a minute after that, at 30, steps the 3D
+    //   down, and to 85 %, not 720p
+    float step = 0.667f;
+    if (g_pic_quality) { static int qn; int live = &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 30; qn = hot && live <= 30 ? qn + 1 : 0;
+        step = 0.85f; if (hot && !on && qn < 12) hot = 0; }
     atomic_store(&g_guard_heat, hot ? 2 : 0);   // (no frame-rate steps here: hot means the scale is at its heat step already)
     // Sword / Shield take the scale while playing (hle_resscale.c: the game's own setter; no crash tied to it), so heat steps it at once
-    if (hot && !on) { on = 1; calm_n = 0; dm_res_factor_set(0.667f);
-        fprintf(stderr, "heat guard: the phone is hot (thermal status %d, headroom %.2f, GPU limit %.0f %% of its top clock): 3D render scale %d %% (about 720p) until it cools\n", g_heat_st, (double)g_heat_hr, cs >= 0 ? cs * 100.0 : -1.0, (int)(0.667f * 100 + 0.5f)); heat_lowered(1); }
+    if (hot && !on) { on = 1; calm_n = 0; dm_res_factor_set(step);
+        fprintf(stderr, "heat guard: the phone is hot (thermal status %d, headroom %.2f, GPU limit %.0f %% of its top clock): 3D render scale %d %% (about %dp) until it cools\n", g_heat_st, (double)g_heat_hr, cs >= 0 ? cs * 100.0 : -1.0, (int)(step * 100 + 0.5f), (int)(1080 * step + 0.5f)); heat_lowered(1); }
     else if (on && calm_n >= 12) { on = 0; dm_res_factor_set(1.0f); fprintf(stderr, "heat guard: cooled down: the game's own 3D render scale again\n"); heat_lowered(0); }
 }
 // Locked 30, the last lever (Sword and Shield; Legends: Arceus has the same with its draw distance, lock30_draw there): when the lightest 3D render scale still falls
@@ -1704,8 +1783,28 @@ static void lock30_lite(int on, double fps, double gpu, double cpu, double budge
     fprintf(stderr, on ? "fps guard: %.1f fps even at the lightest 3D render scale (GPU %.1f ms, game thread %.1f ms of %.1f): lighter shadows and draw distance 75 %% from the next start (Settings -> Graphics overrides them)\n"
                        : "fps guard: steady at the full picture with room to spare (%.1f fps; GPU %.1f ms, game thread %.1f ms of %.1f): the game's own shadows and draw distance again from the next start\n", fps, gpu, cpu, budget);
 }
+// Graphics -> Picture: Quality (DM_PICTURE=quality; Sword / Shield, the native renderer): the picture first, beside Peanuts Native's console mode and past it.
+//   The game's full 1080p held (DM_RES_CAP=1.00: no automatic resolution, the fps guard takes no resolution steps), the full shadow filters (DM_NR_LIGHT_SHADERS=0:
+//   10 samples, not 6), textures from the top level, 32-bit fragment maths, 16x anisotropic filtering (the default cap is 8), the top quality tier (the game's own
+//   shadows and draw distance), and the swapchain at the panel's own size (DM_NR_SC_LIMIT=0: the upscaler draws the 1440p picture, not the display's scaler).
+//   Heat: 30 fps held first (heat_guard). Each only where the player left it unset (env.txt still wins); Graphics Low / Lowest keep their own render scale
+static void picture_boot(void) {
+    const char *e = getenv("DM_PICTURE"); if (!(e && !strcmp(e, "quality")) || DM_PORT_ARCEUS || DM_PORT_PALDEA) return;
+    g_pic_quality = 1;
+    const char *g = getenv("DM_GRAPHICS"); int budget = g && (!strcmp(g, "low") || !strcmp(g, "lowest"));
+    static const char *const q[][2] = { { "DM_QUALITY_TIER", "top" }, { "DM_NR_LIGHT_SHADERS", "0" }, { "DM_NR_TEX_LOD", "0" }, { "DM_NR_FS_RELAXED", "0" },
+        { "DM_NR_ANISO_MIN", "16" }, { "DM_VK_MAX_ANISO", "16" }, { "DM_NR_SC_LIMIT", "0" }, { "DM_RES_FIXED", "1" }, { "DM_RES_CAP", "1.00" } };
+    char set[400] = "", kept[400] = ""; size_t a = 0, b = 0;
+    for (unsigned i = 0; i < sizeof q / sizeof *q; i++) {
+        if (budget && (!strcmp(q[i][0], "DM_RES_CAP") || !strcmp(q[i][0], "DM_RES_FIXED"))) continue;   // (DM_RES_FIXED: the slider's Auto stays without the automatic scale too)
+        const char *cur = getenv(q[i][0]);
+        if (!cur || !*cur) { setenv(q[i][0], q[i][1], 1); if (a < sizeof set) a += (size_t)snprintf(set + a, sizeof set - a, " %s=%s", q[i][0], q[i][1]); }
+        else if (b < sizeof kept) b += (size_t)snprintf(kept + b, sizeof kept - b, " %s=%s", q[i][0], cur);
+    }
+    fprintf(stderr, "boot: picture: Quality:%s%s%s%s\n", a ? set : " nothing set", b ? " (the player's own kept:" : "", b ? kept : "", b ? ")" : "");
+}
 static void lite_boot(void) {   // at start, after fps_guard_init: what lock30_lite remembered, under the player's own choices
-    if (g_fps_guard != 30 || !lite_was()) return;
+    if (g_fps_guard != 30 || !lite_was() || g_pic_quality) return;   // (Picture: Quality keeps the game's own shadows and draw distance)
     const char *sh = getenv("DM_SHADOWS"), *dd = getenv("DM_DRAW_DIST"); int a = 0, b = 0;
     if (!sh || !*sh) { setenv("DM_SHADOWS", "low", 1); a = 1; }
     if (!dd || !*dd || atoi(dd) == 100) { setenv("DM_DRAW_DIST", "75", 1); b = 1; }
@@ -1724,7 +1823,7 @@ static void graphics_auto(void) {
     int hot = 0, calm = 1;
     // hot from "moderate" (2): the status a Galaxy S25+ sat at with all its cores capped to 1.4-2.2 GHz; "severe" (3) came too late to save the frame rate. Three
     //   checks in a row (heat_now); battery saver: heat counts sooner; Adreno's own GPU limit as in heat_guard
-    if (g_th_mgr && g_th_st) hot = heat_now(power_saver(), gpu_cap_share(), &calm) != 0;
+    if (g_th_mgr && g_th_st) { hot = heat_now(power_saver(), gpu_cap_share(), &calm) != 0; heat_fps_hold(hot, calm); }
     double fps = -1;
     // (the first minute of frames does not count: a save loading in runs slow while the game reads the world, Legends: Arceus at 22.6 fps for its first 20 s; that
     //   dropped TV mode for two minutes on a phone that then held 30 in it, Galaxy S25+ 2026-11-09)
@@ -2065,6 +2164,7 @@ static void host_start(void) {
       extern _Atomic int dm_fps_dyn __attribute__((weak)); if (&dm_fps_dyn) atomic_store(&dm_fps_dyn, getenv("DM_FPS_DYN") != NULL); }
     fps_guard_init();   // (before the phone profile: Graphics chosen by hand only)
 #if !DM_PORT_ARCEUS   // (Sword / Shield's fps guard; Legends: Arceus has its own guard above and no such switches)
+    picture_boot();   // (Graphics -> Picture: Quality, before the tier and the guard's memory)
     lite_boot();   // (lighter shadows and draw distance, when the fps guard remembered this phone needs them)
 #endif
     calib_apply();   // a calibration measured on this phone sets the tier (calib.h), unless the player chose one
@@ -2097,9 +2197,10 @@ static void host_start(void) {
 #if 1   // 12-09 (the owner): frame generation dropped in every game, Legends: Arceus too: on the S25+ its pictures froze or doubled the screen (40-shot bursts, vc176)
     { const char *u = getenv("DM_FRAMEGEN_DEV"); if (!(u && !strcmp(u, "1"))) {   // (development only: DM_UNLOCK_EXPERIMENTS no longer lifts it, players had it set)
         const char *fg = getenv("DM_FRAMEGEN");
+        if (fg && !strcmp(fg, "zerofg")) fprintf(stderr, "boot: frame generation: ZeroFG (the only one unlocked)\n"); else   // (ZeroFG is a new engine, not the one that froze)
         if (fg && *fg && strcmp(fg, "0") && strcmp(fg, "off"))
             fprintf(stderr, "boot: frame generation is locked off for now (env.txt had DM_FRAMEGEN=%s)\n", fg);
-        setenv("DM_FRAMEGEN", "0", 1); } }
+        if (!(fg && !strcmp(fg, "zerofg"))) setenv("DM_FRAMEGEN", "0", 1); } }
 #endif
     // Pokémon Sword / Shield: low and lowest stay in TV mode, the 3D lowered by the engine's cap instead (hle_resscale.c): 0.55 of 1080p ≈ 594p (handheld drew 576p),
     //   0.50 = 960x540 (as lowest drew before). In handheld mode a Dynamax (the Poké Ball growing) crashed: the game's file loader got a null buffer from one of its
@@ -2177,6 +2278,7 @@ static void host_start(void) {
     snprintf(p, sizeof p, "%s/save", g_prof); mkdir(p, 0755); snprintf(p, sizeof p, "%s/temp", g_files); mkdir(p, 0755);
     save_place();   // (DM_SAVE_SHARED: the save in Documents, copied over at this start when the choice changed; after an import, which lands in the app's folder)
     save_auto_backup();   // (the save as this start found it, before the game writes)
+    { pthread_t bt; if (!pthread_create(&bt, NULL, save_backup_loop, NULL)) pthread_detach(bt); }   // (and while playing: save_backup_loop)
     snprintf(p, sizeof p, "%s/RomFS", g_game);
     if (stat(p, &st)) { fprintf(stderr, "boot: game files not found: %s (install the bundle, or copy RomFS, patched, shaders.pak, shader_map.tsv and font there)\n", p); ALOG("game files missing in %s", g_files); return; }
     chdir(g_files);
@@ -2193,10 +2295,12 @@ static pid_t g_pin_tid[2]; static int g_pin_n; static long g_pin_top;
 // Eco placement (DM_CPU_ECO=1, opt-in until measured on phones; Unity's Adaptive Performance idea): the fastest cores are the hottest, and their heat caps the GPU's
 //   clock too (one thermal budget). While the presenting thread's work stays under half the frame for 3 checks in a row (15 s), the two threads go to the next
 //   fastest cores; one check over 70 % brings them back. front_frame_work adds each frame's share (busy / period, x1000)
-static _Atomic uint64_t g_eco_sum, g_eco_n;
+static _Atomic uint64_t g_eco_sum, g_eco_n, g_eco_period;   // (g_eco_period: the last frame's length, ns)
 static int eco_want(void) {
     static int on = -1, eco, calm; if (on < 0) { const char *e = getenv("DM_CPU_ECO"); on = e && !strcmp(e, "1"); }
     if (!on) return 0;
+    if (pp_fast(atomic_load(&g_eco_period) / 1e6)) {   // (50 fps and up: the average says little there, the longest frames are late first; power_pace.h)
+        if (eco) fprintf(stderr, "[cpu] eco: 50 fps or more: main threads back on the fastest cores\n"); eco = calm = 0; return 0; }
     uint64_t s = atomic_exchange(&g_eco_sum, 0), n = atomic_exchange(&g_eco_n, 0); if (!n) return eco;
     double share = s / 1000.0 / (double)n;
     if (!eco && share < 0.5) { if (++calm >= 3) { eco = 1; calm = 0; fprintf(stderr, "[cpu] eco: the frame's work %.0f %% of the frame for 15 s: main threads to the next fastest cores\n", share * 100); } }
@@ -2273,15 +2377,58 @@ int dm_ab_side(void) {   // the side of the frame just presented (-1: no DM_AB);
 // The target the hint session is given: three quarters of the frame, not all of it (DM_HINT_TARGET=<percent>, 100: the whole frame as before). With the whole frame
 //   the governor lowers the clocks until the work just fits it, and frames that weigh near 33 ms then go over every few frames, each a refresh late: 17-20 fps at
 //   settings that held 30 on a Mali-G925 in another Android port of a Switch game, which moved to 25 ms of 33 for its 30 fps. DM_AB=<n>:hint compares the two
+// 12-23: three quarters is where it starts; with room to spare the target grows to at most 90 %, so the same work runs at lower clocks (power_pace.h: when, and when back).
+//   DM_HINT_TARGET=<percent> or DM_ECO_CLOCKS=0: fixed as before. DM_AB=<n>:eco: 75 % fixed against this, in one run (the [power] line has the watts of each side)
+static power_pace g_pace; static int g_pace_said_eff = -1; static int (*p_hint_eff)(void *, bool);
+static int eco_clocks(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_ECO_CLOCKS"); on = !getenv("DM_HINT_TARGET") && !(e && !strcmp(e, "0")); pp_init(&g_pace);
+    fprintf(stderr, "[power] clock target: %s\n", on ? "75 to 90 % of the frame, by the room it leaves (DM_ECO_CLOCKS=0: 75 %)" : "fixed"); } return on; }
+static void pace_frame(uint64_t busy_ns, uint64_t period_ns, double gpu_ms) {
+    if (!eco_clocks() || !period_ns) return;
+    static uint64_t last; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t took = last ? now - last : 0; last = now; if (!took) return;
+    extern int nr_res_limited(void) __attribute__((weak)); extern int dm_fps_goal(void) __attribute__((weak));
+    int goal = dm_fps_goal ? dm_fps_goal() : 0, lim = (nr_res_limited && nr_res_limited()) || (goal > 0 && period_ns / 1e6 > 1.1 * 1000.0 / goal);   // (the picture lowered, or a slower rate than aimed at)
+    int was = g_pace.pct;
+    if (pp_frame(&g_pace, took / 1e6, period_ns / 1e6, busy_ns / 1e6, gpu_ms, lim)) { static int said;
+        if (g_pace.pct != was && said < 60) { said++; fprintf(stderr, "[power] clock target %d %% of the %.1f ms frame%s\n", g_pace.pct, period_ns / 1e6, g_pace.pct > was ? "" : pp_fast(period_ns / 1e6) ? " (late frames: more room asked for)" : lim ? " (picture or frame rate lowered)" : " (late frames or little room)"); } }
+}
 static int64_t hint_target(uint64_t period_ns) {
     static int pct = -1; if (pct < 0) { const char *e = getenv("DM_HINT_TARGET"); pct = e ? atoi(e) : 75; if (pct < 30 || pct > 100) pct = 75; }
+    if (eco_clocks() && !power_saver() && dm_ab("hint") < 0) { int s = dm_ab("eco"); return (int64_t)period_ns * (s == 0 ? PP_LOW : g_pace.pct) / 100; }
     int ab = dm_ab("hint"); int p = ab < 0 ? (power_saver() ? 100 : pct) : ab ? 75 : 100;   // (battery saver: the whole frame, so the clocks stay as low as the frame allows)
     return (int64_t)period_ns * p / 100;
 }
 static void *(*p_hint_mgr)(void); static void *(*p_hint_create)(void *, const int32_t *, size_t, int64_t);
 static int (*p_hint_target)(void *, int64_t); static int (*p_hint_report)(void *, int64_t);
+// Nobody playing (power_pace.h pp_idle): 30 fps after 2 minutes without a button, stick or touch, the rate before it at the first input. DM_IDLE_FPS=0: off (live)
+static void idle_frame(void) {
+    if (atomic_load(&g_idle_off) < 0) { const char *e = getenv("DM_IDLE_FPS"); int n = -1; atomic_compare_exchange_strong(&g_idle_off, &n, e && !strcmp(e, "0")); }
+    static power_idle idle; extern uint64_t dm_input_held(void) __attribute__((weak)); extern _Atomic int dm_turbo __attribute__((weak));
+    if (!&dm_fps_live || !dm_input_held) return;
+    if (atomic_exchange(&g_idle_drop, 0)) memset(&idle, 0, sizeof idle);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); int live = __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED);
+    int busy = dm_input_held() != 0 || atomic_load(&g_idle_off) > 0 || (&dm_turbo && atomic_load(&dm_turbo));   // (switched off, or Turbo on: as if played, so a held rate comes back too)
+    int r = pp_idle(&idle, (double)ts.tv_sec + ts.tv_nsec / 1e9, busy, live); if (!r) return;
+    __atomic_store_n(&dm_fps_live, r, __ATOMIC_RELAXED); window_rate(atomic_load(&g_window));
+    fprintf(stderr, r == 30 && !busy ? "[power] nobody playing for 2 minutes: 30 fps until the next input\n" : "[power] input: %d fps again\n", r);
+}
+// The battery's watts (Power.java, once a second while playing), put beside what the frame was given: a line every 10 s, and with DM_AB the average of each side so
+//   far (the first 5 s after a switch left out: the clocks and the phone's own averaging lag behind)
+JNIEXPORT void JNICALL Java_com_nxnative_Power_nativePower(JNIEnv *env, jclass c, jfloat w, jboolean plugged, jfloat temp, jfloat percent, jint heat) {
+    (void)env; (void)c; static struct timespec t0; struct timespec tn; clock_gettime(CLOCK_MONOTONIC, &tn); if (!t0.tv_sec) t0 = tn; /* tools/play_report.py reads these lines */ static double sum, side_sum[2]; static int n, side_n[2], tick, side_was = -2, since;
+    if (plugged || !(w > 0.05f)) { static int said; if (plugged && !said++) fprintf(stderr, "[power] on the charger: no watts measured\n"); sum = 0; n = tick = 0; since = 0; return; }
+    int s = dm_ab_side(); if (s != side_was) { side_was = s; since = 0; } else since++;
+    if (s >= 0 && since >= 5) { side_sum[s] += w; side_n[s]++; }
+    sum += w; n++; if (++tick < 10) return;
+    extern double dm_gpu_avg_ms(int) __attribute__((weak)); double g = dm_gpu_avg_ms ? dm_gpu_avg_ms(60) : -1;
+    char ab[120] = ""; if (s >= 0) snprintf(ab, sizeof ab, "; A/B so far: off %.2f W (%d s), on %.2f W (%d s)", side_n[0] ? side_sum[0] / side_n[0] : 0, side_n[0], side_n[1] ? side_sum[1] / side_n[1] : 0, side_n[1]);
+    fprintf(stderr, "[power] %.2f W, target %d %%, rate %d, GPU %.1f ms, minute %.1f, battery %.0f %% %.1f C, heat %d%s%s\n", sum / n, eco_clocks() ? g_pace.pct : -1, &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 0, g, (double)(tn.tv_sec - t0.tv_sec) / 60, percent, temp, (int)heat, power_saver() ? ", battery saver" : "", ab);
+    sum = 0; n = tick = 0;
+}
 void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {
+    idle_frame();
     if (g_hint_failed) return;
+    { extern double nr_gpu_last_ms(void) __attribute__((weak)); if (busy_ns) pace_frame(busy_ns, period_ns, nr_gpu_last_ms ? nr_gpu_last_ms() : -1); }
     uint64_t target_ns = (uint64_t)hint_target(period_ns);
     if (!g_hint) {
         static int tried; if (tried++) return;
@@ -2295,6 +2442,7 @@ void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {
         p_hint_create = (void *(*)(void *, const int32_t *, size_t, int64_t))dlsym(lib, "APerformanceHint_createSession");
         p_hint_target = (int (*)(void *, int64_t))dlsym(lib, "APerformanceHint_updateTargetWorkDuration");
         p_hint_report = (int (*)(void *, int64_t))dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+        p_hint_eff = (int (*)(void *, bool))dlsym(lib, "APerformanceHint_setPreferPowerEfficiency");   // (Android 15)
         void *m = p_hint_mgr ? p_hint_mgr() : NULL;
         int32_t t[2 + 8]; size_t n = 0; t[n++] = gettid(); if (g_game_tid && g_game_tid != gettid()) t[n++] = g_game_tid;
         size_t pinned = n;   // (only these two are pinned to the top cores: the workers below share the frame's work and would crowd them)
@@ -2307,8 +2455,11 @@ void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {
         fprintf(stderr, "[cpu] performance hint session: %zu threads (%zu of them the game's frame workers), target %.1f ms of the %.1f ms frame; presenting thread at priority -10\n", n, n - pinned, target_ns / 1e6, period_ns / 1e6);
     }
     if ((int64_t)target_ns != g_hint_target && p_hint_target) p_hint_target(g_hint, g_hint_target = (int64_t)target_ns);
+    if (p_hint_eff && eco_clocks()) { int want = power_saver() || (g_pace.efficient && dm_ab("eco") != 0);   // (cores chosen for efficiency, only with room to spare: power_pace.h)
+        if (want != g_pace_said_eff && (want || g_pace_said_eff > 0)) { int r = p_hint_eff(g_hint, want); static int said; if (said++ < 40) fprintf(stderr, "[power] cores chosen for %s%s\n", want ? "efficiency" : "speed", r ? ": refused" : "");
+            if (r) p_hint_eff = NULL; g_pace_said_eff = want; } }
     if (!busy_ns) return;
-    if (period_ns) { atomic_fetch_add(&g_eco_sum, busy_ns * 1000 / period_ns); atomic_fetch_add(&g_eco_n, 1); }   // (eco placement, pin_update)
+    if (period_ns) { atomic_fetch_add(&g_eco_sum, busy_ns * 1000 / period_ns); atomic_fetch_add(&g_eco_n, 1); atomic_store(&g_eco_period, period_ns); }   // (eco placement, pin_update)
     // Android 15+: the frame's GPU time goes with the CPU's (APerformanceHint_reportActualWorkDuration2), so the system can raise the GPU's clock when the GPU is
     //   what runs late. Without it the GPU governor alone judges: Scarlet's field on the S25+ (12-06) sat at 222 MHz of 832 at ~75 % busy for minutes, 26.5 ms of
     //   GPU a frame and 27 fps, because a frame that waits for its GPU never keeps the GPU busy enough to ramp. The GPU time is the native renderer's (nr_core.c,
@@ -2580,17 +2731,29 @@ static void load_boost(int loading, uint64_t t) {
 // The pipeline list shipped with the app (assets/vk_pipelines_seed.bin, build_apk.py: every pipeline the game used on a phone) into the game folder, where
 //   DM_VK_PSO_SEED points: the first play after a setup gets them built before it starts too (nvn_vk.c prewarm), not only what this phone recorded. Copied
 //   when missing or of another size (a new app version's list); dm.zip is only unpacked by a setup, so the list is an asset of its own
-static void seed_from_assets(void) {
-    AAssetManager *am = g_app && g_app->activity ? g_app->activity->assetManager : NULL; if (!am) return;
-    AAsset *a = AAssetManager_open(am, "vk_pipelines_seed.bin", AASSET_MODE_STREAMING); if (!a) return;
-    char dst[1100], tmp[1110]; snprintf(dst, sizeof dst, "%s/vk_pipelines_seed.bin", g_game); snprintf(tmp, sizeof tmp, "%s.part", dst);
-    off_t n = AAsset_getLength(a); struct stat st;
-    if (!stat(dst, &st) && st.st_size == n) { AAsset_close(a); return; }
-    FILE *f = fopen(tmp, "wb"); char b[65536]; int k, ok = f != NULL; off_t got = 0;
+//   nr_pipelines_seed.bin: the same for the native renderer (nr_shader.c seed_path looks for it beside the shader pack)
+//   The all-in-one app has its game folder inside the APKs (/nxapk, read only): the lists go to the app's own folder there, and the engine is told where
+static int seed_put(AAssetManager *am, const char *name, const char *dir, char *dst, size_t dn) {   // 1: <dir>/<name> holds the app's list
+    AAsset *a = AAssetManager_open(am, name, AASSET_MODE_STREAMING); if (!a) return 0;
+    char tmp[1110], b[65536], c[65536]; snprintf(dst, dn, "%s/%s", dir, name); snprintf(tmp, sizeof tmp, "%s.part", dst);
+    off_t n = AAsset_getLength(a), got = 0; struct stat st; int k, same = !stat(dst, &st) && st.st_size == n;
+    if (same) { FILE *o = fopen(dst, "rb"); same = o != NULL;   // (the bytes too: a new list can have the old one's size)
+        while (same && (k = AAsset_read(a, b, sizeof b)) > 0) same = fread(c, 1, (size_t)k, o) == (size_t)k && !memcmp(b, c, (size_t)k);
+        if (o) fclose(o); }
+    AAsset_close(a); if (same) return 1;
+    FILE *f = fopen(tmp, "wb"); if (!f) return 0;
+    a = AAssetManager_open(am, name, AASSET_MODE_STREAMING); int ok = a != NULL;
     while (ok && (k = AAsset_read(a, b, sizeof b)) > 0) { ok = fwrite(b, 1, (size_t)k, f) == (size_t)k; got += k; }
-    AAsset_close(a); if (f && fclose(f)) ok = 0;
-    if (ok && got == n && !rename(tmp, dst)) fprintf(stderr, "pipeline list shipped with the app: %lld bytes into the game folder\n", (long long)n); else unlink(tmp);
+    if (a) AAsset_close(a); if (fclose(f)) ok = 0;
+    if (ok && got == n && !rename(tmp, dst)) { fprintf(stderr, "pipeline list shipped with the app: %s, %lld bytes into %s\n", name, (long long)n, dir); return 1; }
+    unlink(tmp); return 0;
 }
+static void seed_asset(const char *name, const char *env) {
+    AAssetManager *am = g_app && g_app->activity ? g_app->activity->assetManager : NULL; if (!am) return;
+    char dst[1100]; if (seed_put(am, name, g_game, dst, sizeof dst) || seed_put(am, name, g_files, dst, sizeof dst)) { setenv(env, dst, 0); return; }
+    AAsset *a = AAssetManager_open(am, name, AASSET_MODE_STREAMING); if (a) { AAsset_close(a); fprintf(stderr, "[RED] pipeline list shipped with the app: %s could not be unpacked, not used\n", name); }
+}
+static void seed_from_assets(void) { seed_asset("vk_pipelines_seed.bin", "DM_VK_PSO_SEED"); seed_asset("nr_pipelines_seed.bin", "DM_NR_PLIST_SEED"); seed_asset("nr_area_pipelines.bin", "DM_NR_AREA_LIST"); }
 // the shaders built before the game starts (nvn_vk.c nvn_vk_prewarm_progress, DM_VK_PREWARM): done << 32 | listed while the game waits for them, else -1
 JNIEXPORT jlong JNICALL Java_com_nxnative_GameActivity_nativePrewarm(JNIEnv *env, jclass c) {
     (void)env; (void)c; extern int nvn_vk_prewarm_progress(int *done, int *total) __attribute__((weak));
@@ -2629,7 +2792,7 @@ JNIEXPORT jint JNICALL Java_com_nxnative_GameActivity_nativeLoading(JNIEnv *env,
             load_report(ls, nls, le, nle, e_t - l_t0, e_b - l_b0, e_r - l_r0); load_prof(0); wait_prof(0); quiet_since = 0; }
         load_boost(loading, t);
     }
-    if (loading) atomic_store(&g_load_seen, 1);   // (the calibration leaves out windows with a load)
+    if (loading) { atomic_store(&g_load_seen, 1); atomic_fetch_add(&g_loads, 1); }   // (the calibration leaves out windows with a load)
     last_b = b; last_t = t; return loading;
 }
 // The host's front_run (main.c): the guest already runs on our big-stack host thread
@@ -2682,10 +2845,11 @@ JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeAudioGain(JNIEnv *en
     if (g != was) fprintf(stderr, "audio: game sound at %d %% (%s)\n", (int)(g * 100 + .5f), g <= 0 ? "another app is listening" : g < 1 ? "another app is speaking" : "back");
     was = g; dm_audio_gain(g);
 }
+void gr_window_gone(int gone) __attribute__((weak));   // gr_exec.c: no window (the background, the screen off): after 2 s its draws are left out
 static void on_cmd(struct android_app *app, int32_t cmd) {
     switch (cmd) {
-        case APP_CMD_INIT_WINDOW: atomic_store(&g_window, app->window); immersive(); host_start(); window_rate(app->window); break;   // (after host_start: env.txt and the Auto settings decide the rate)
-        case APP_CMD_TERM_WINDOW: atomic_store(&g_window, NULL); if (g_started && nvn_vk_window_term) nvn_vk_window_term(); break;
+        case APP_CMD_INIT_WINDOW: atomic_store(&g_window, app->window); if (gr_window_gone) gr_window_gone(0); immersive(); host_start(); window_rate(app->window); break;   // (after host_start: env.txt and the Auto settings decide the rate)
+        case APP_CMD_TERM_WINDOW: atomic_store(&g_window, NULL); if (gr_window_gone) gr_window_gone(1); if (g_started && nvn_vk_window_term) nvn_vk_window_term(); break;
         case APP_CMD_GAINED_FOCUS: immersive(); if (g_started && !atomic_load(&g_call_paused)) { dm_focus_set(1); dm_audio_suspend(0); } break;
         // In the background (recents, home, another app) the game keeps running with its sound, as a Switch game does under the HOME menu with a suspend-free
         //   setting: it is not told it lost focus (it would pause itself), and frames are simply not shown while there is no window. DM_BACKGROUND=off pauses it as before

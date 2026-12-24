@@ -42,6 +42,13 @@ static uint64_t g_btn; static int32_t g_lx, g_ly, g_rx, g_ry;
 static double g_held_until[NCTL];                   // the 80 ms minimum press
 static float g_cam_vx, g_cam_vy; static double g_cam_t;   // the camera finger's speed (pixels / s) and when it last moved
 static float g_stick_x, g_stick_y, g_knob_x, g_knob_y; static int g_stick_on;
+// The controls are laid out in the size they are drawn at (front_overlay: the swapchain's). On a 1440p panel the swapchain is smaller than the window
+//   (DM_NR_SC_LIMIT=1080: 2340x1080 on a 3120x1440 window, the display scales it up), while Android's fingers come in window pixels. The two sizes took turns
+//   laying the controls out, so a finger was measured against a ring 3/4 its drawn size: full tilt short of the ring and the edge-run Dash firing inside it (the
+//   S26+, 12-18: "moving around weird"). Fingers are scaled into the drawn size (g_isx / g_isy), and touch_ui_event lays out in it too
+static float g_dw, g_dh, g_isx = 1.0f, g_isy = 1.0f;
+#define EV_X(e, k) (AMotionEvent_getX((e), (k)) * g_isx)
+#define EV_Y(e, k) (AMotionEvent_getY((e), (k)) * g_isy)
 static float g_rknob_x, g_rknob_y; static int g_rstick_on;
 static double g_inner_t;   // the last touch of the D-pad or the right stick   // the right stick: its base stays put, the knob follows the thumb
 static int g_visible = 1;
@@ -463,7 +470,7 @@ static void edit_event(const AInputEvent *e) {
     size_t idx = (size_t)((AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
     if (act == AMOTION_EVENT_ACTION_CANCEL) { for (int i = 0; i < 10; i++) g_ep[i].id = -1; g_pinch.active = 0; return; }
     if (act == AMOTION_EVENT_ACTION_DOWN || act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-        size_t k = act == AMOTION_EVENT_ACTION_DOWN ? 0 : idx; float x = AMotionEvent_getX(e, k), y = AMotionEvent_getY(e, k);
+        size_t k = act == AMOTION_EVENT_ACTION_DOWN ? 0 : idx; float x = EV_X(e, k), y = EV_Y(e, k);
         if (act == AMOTION_EVENT_ACTION_DOWN) { for (int i = 0; i < 10; i++) g_ep[i].id = -1; g_pinch.active = 0; }
         int c = edit_hit(x, y);
         if (!g_pinch.active) for (int i = 0; i < 10; i++) if (g_ep[i].id >= 0) {   // a second finger, anywhere: pinch the first finger's control, else the one last touched
@@ -475,7 +482,7 @@ static void edit_event(const AInputEvent *e) {
             g_ep[i].ox = c >= 0 ? g_c[c].cx - x : 0; g_ep[i].oy = c >= 0 ? g_c[c].cy - y : 0; break; }
     } else if (act == AMOTION_EVENT_ACTION_MOVE) {
         float px[10], py[10]; int n = 0;
-        for (size_t k = 0; k < AMotionEvent_getPointerCount(e); k++) { int32_t id = AMotionEvent_getPointerId(e, k); float x = AMotionEvent_getX(e, k), y = AMotionEvent_getY(e, k);
+        for (size_t k = 0; k < AMotionEvent_getPointerCount(e); k++) { int32_t id = AMotionEvent_getPointerId(e, k); float x = EV_X(e, k), y = EV_Y(e, k);
             for (int i = 0; i < 10; i++) if (g_ep[i].id == id) { g_ep[i].x = x; g_ep[i].y = y; }
             for (int i = 0; i < 10; i++) if (g_ep[i].id == id && g_ep[i].c >= 0) {
                 if (fabsf(x - g_ep[i].x0) > g_h * 0.03f || fabsf(y - g_ep[i].y0) > g_h * 0.03f) g_ep[i].mv = 1;
@@ -486,7 +493,7 @@ static void edit_event(const AInputEvent *e) {
     } else if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_POINTER_UP) {
         int32_t id = AMotionEvent_getPointerId(e, act == AMOTION_EVENT_ACTION_UP ? 0 : idx); double t = now_s();
         for (int i = 0; i < 10; i++) if (g_ep[i].id == id) { int c = g_ep[i].c;
-            float mx = AMotionEvent_getX(e, act == AMOTION_EVENT_ACTION_UP ? 0 : idx) - g_ep[i].x0, my = AMotionEvent_getY(e, act == AMOTION_EVENT_ACTION_UP ? 0 : idx) - g_ep[i].y0;
+            float mx = EV_X(e, act == AMOTION_EVENT_ACTION_UP ? 0 : idx) - g_ep[i].x0, my = EV_Y(e, act == AMOTION_EVENT_ACTION_UP ? 0 : idx) - g_ep[i].y0;
             if (c >= 0 && t - g_ep[i].t0 < 0.3 && mx * mx + my * my < g_h * g_h * 0.0004f) {   // a tap: a double tap toggles the control
                 if (g_last_tap_c == c && t - g_last_tap_t < 0.4 && c != C_PLUS && c != C_MINUS && c != C_MENU) { g_c[c].shown = !g_c[c].shown; edit_store(c); g_last_tap_c = -1; click_locked(); }
                 else { g_last_tap_c = c; g_last_tap_t = t; } }
@@ -524,6 +531,8 @@ static void edit_holds_locked(void) {
 void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32_t s[4]) {
     touch_menu_discover_start();   // (once; nothing unless DM_TOUCH_DISCOVER=1)
     pthread_mutex_lock(&g_mu);
+    g_isx = g_isy = 1.0f;   // (the drawn size once known and of the window's shape: fingers scaled into it)
+    if (g_dw > 0 && g_dh > 0 && w > 0 && h > 0 && fabsf(g_dw / g_dh - w / h) < 0.02f * (w / h)) { g_isx = g_dw / w; g_isy = g_dh / h; w = g_dw; h = g_dh; }
     layout(w, h); back_place_locked(); g_visible = 1; g_touch_t = now_s();
     if (g_edit) { edit_event(e); *btn = 0; s[0] = s[1] = s[2] = s[3] = 0; pthread_mutex_unlock(&g_mu); return; }
     int32_t act = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
@@ -531,7 +540,7 @@ void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32
     uint64_t before = g_btn;
     if (act == AMOTION_EVENT_ACTION_CANCEL) for (int i = 0; i < 10; i++) g_ptr[i].id = -1;
     else if (act == AMOTION_EVENT_ACTION_DOWN || act == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-        size_t k = act == AMOTION_EVENT_ACTION_DOWN ? 0 : idx; float x = AMotionEvent_getX(e, k), y = AMotionEvent_getY(e, k);
+        size_t k = act == AMOTION_EVENT_ACTION_DOWN ? 0 : idx; float x = EV_X(e, k), y = EV_Y(e, k);
         if (act == AMOTION_EVENT_ACTION_DOWN) for (int i = 0; i < 10; i++) g_ptr[i].id = -1;
         int t = target_at(x, y);
         if (t >= 0) for (int i = 0; i < 10; i++) if (g_ptr[i].id < 0) {
@@ -620,7 +629,7 @@ void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32
         for (size_t k = 0; k < AMotionEvent_getPointerCount(e); k++) {
             int32_t id = AMotionEvent_getPointerId(e, k);
             for (int i = 0; i < 10; i++) if (g_ptr[i].id == id) {
-                g_ptr[i].x = AMotionEvent_getX(e, k); g_ptr[i].y = AMotionEvent_getY(e, k);
+                g_ptr[i].x = EV_X(e, k); g_ptr[i].y = EV_Y(e, k);
                 if (g_ptr[i].target == C_CAM && !g_ptr[i].thr && act == AMOTION_EVENT_ACTION_MOVE && GESTURES && field_gest() && now_s() - g_ptr[i].t0 < 0.3 && !touch_menu_active() && !touch_menu_blocked()) {   // a quick swipe up: a throw
                     float up = g_ptr[i].y0 - g_ptr[i].y; if (up > g_h * 0.10f && fabsf(g_ptr[i].x - g_ptr[i].x0) < up * 0.5f) { g_ptr[i].thr = 1; g_cam_vx = g_cam_vy = 0; click_locked(); }
                 }
@@ -803,6 +812,7 @@ static void prefs(void) {
 }
 int front_overlay(dm_ovl_item *it, int max, int width, int height) {
     pthread_mutex_lock(&g_mu); prefs();
+    g_dw = (float)width; g_dh = (float)height;   // (touch_ui_event lays out in this size too)
     layout((float)width, (float)height); back_place_locked();
     frame_input_locked();
     int n = 0;

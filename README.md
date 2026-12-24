@@ -7,15 +7,15 @@
 **Pokémon Sword and Shield (Switch, update 1.3.2) running natively on Android.** This is not emulation. The game's own ARM64 code runs on the phone, and its graphics are drawn by a native Vulkan renderer.
 
 > [!CAUTION]
-> **This project is discontinued.** 1.1.16 (December 18, 2026) is the last release: there will be no more updates or fixes. The app, its releases and the code stay available as they are. Thank you for playing and for every report.
+> **Mali phones are not supported for now.** 1.2.0 is made for Snapdragon (Adreno), and its engine was only played on a Snapdragon phone. If 1.1.16 runs well on your Mali phone, stay on it: Android does not let you go back to an older version without uninstalling the app, which also removes its data. Export your save first if you try 1.2.0 anyway.
 
 > [!NOTE]
-> **Version 1.1** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). It adds a new native Vulkan renderer, a steady 40 fps on 120 Hz screens and a 60 fps Turbo button. It was tested on a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830). Other phones may behave differently: see [Compatibility](#compatibility).
+> **Version 1.2.0** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). 1.1.16 was announced as the last release; 1.2.0 is an extra one on top of it, with a lot of work on speed, heat and crashes. There is no promise of more.
 
 > [!IMPORTANT]
 > **No game files, code, shaders or keys are included.** You need your own dump of the game (base game + update 1.3.2) and the `prod.keys` from your own Switch.
 
-**Contents:** [Get started](#get-started) · [What's new in 1.1](#whats-new-in-11) · [Playing](#playing) · [Settings](#settings-) · [Local play](#local-play) · [Mods and cheats](#mods-and-cheats) · [Saves and players](#saves-and-players) · [Compatibility](#compatibility) · [Known problems](#known-problems) · [Reporting a problem](#reporting-a-problem) · [Support the project](#support-the-project) · [Building](#building) · [License](#license)
+**Contents:** [Get started](#get-started) · [What's new in 1.2](#whats-new-in-12) · [Playing](#playing) · [Settings](#settings-) · [Local play](#local-play) · [Mods and cheats](#mods-and-cheats) · [Saves and players](#saves-and-players) · [Compatibility](#compatibility) · [Known problems](#known-problems) · [Reporting a problem](#reporting-a-problem) · [Support the project](#support-the-project) · [Building](#building) · [License](#license)
 
 ## Get started
 
@@ -27,7 +27,7 @@
 
 **Steps:**
 
-1. Install the newest `GalarNative-v<version>.apk` (for example `GalarNative-v1.1.16.apk`) from [Releases](https://github.com/simipoB/Galar-Native-Android/releases/latest).
+1. Install the newest `GalarNative-v<version>.apk` (for example `GalarNative-v1.2.0.apk`) from [Releases](https://github.com/simipoB/Galar-Native-Android/releases/latest).
 2. Open the app and tap **Choose game files**. Pick the base game, the 1.3.2 update and any DLC (`.nsp` or `.xci`). You can pick them all at once. Compressed files (`.nsz`, `.xcz`) must be decompressed first. A dump from a Switch 2 console in one `.nup` file works too: choose it alone. It needs no keys.
 3. Tap **Choose keys** and pick your `prod.keys` (add `title.keys` if your dump needs it). Your keys stay in the app's private storage and are never uploaded.
 4. Tap **Set up the game**. Setup detects Sword or Shield from your files. When it finishes, the game starts.
@@ -39,6 +39,23 @@ One app runs both Sword and Shield. Each game has its own setup, saves, settings
 **Official builds** are signed with this key:
 `SHA-256: a5f49b44b6181758d82504f3beb0851c92093f454c792b49688728130673a070`
 Any other build shows "Unofficial build". The in-app updater only installs builds signed with this key.
+
+## What's new in 1.2
+
+- **Choose how the game runs.** At the first start the app asks once: **Graphics** (full picture, 30 fps), **Performance** (60 fps, or 40 where the chip has less room, the 3D a little softer) or **Battery saver** (30 fps, cooler). Performance is offered on fast chips only. **Keep my settings** changes nothing. You can switch at any time in ☰ → Performance.
+- **Test this phone** (☰ → Performance): runs each mode for a moment where you stand, measures frame rate, late frames, power and heat, and says which one your phone holds. It takes about a minute and a half.
+- **Play for…**: choose 1 to 4 hours, and the game saves power only when the battery would not last that long.
+- **Cooler and steadier:** less work for the processor and the graphics chip, 30 fps while nobody plays, and several causes of late frames fixed.
+- **Less stutter:** the game's graphics pipelines are prepared ahead, area by area, instead of when something first comes into view.
+- **Sharper below 100 %:** full-screen effects now read exactly the pixel they draw, so a lower 3D render scale loses less detail. FSR 1 works in the new renderer too.
+- **Smooth motion** (experimental, ☰ → Display): in-between pictures made by [ZeroFG](https://github.com/ZeroFGLabs/ZeroFG), so 30 fps moves like 60. Nothing to install. Input shows a little later. The Graphics mode turns it on where the phone is fast enough.
+- **Picture quality: Quality** (☰ → Performance): always the full 1080p, with full shadow and texture filtering.
+- **Crash fixes:** the memory failure behind the Dynamax and story crashes (#211) and the crash right after Eternatus (#411). The end credits finish. The loading screens at doors are now noticed and run at full speed (#379).
+- **Save backups while you play:** a copy every 20 minutes once the game has saved, on top of the one made at each start.
+- **New control settings:** invert camera, vibration strength. The touch stick follows the finger properly on 1440p screens.
+- **Exynos (Xclipse):** a fix for a graphics hang (#39). We have no such phone, so it is untested.
+
+Each version's full notes are on the [releases page](https://github.com/simipoB/Galar-Native-Android/releases).
 
 ## What's new in 1.1
 
@@ -82,8 +99,12 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 | | Edge smoothing | Off, Light, Strong |
 | | Steady picture | Off, On (spots that flicker every frame are held steady) |
 | | Colour | Natural, Vibrant, Cinematic |
+| | Smooth motion | Off, On (experimental: in-between pictures, so 30 fps moves like 60; input shows a little later) |
 | | Performance overlay | Off, On (fps, temperature, GPU, memory, battery) |
-| Performance | Graphics | Auto, High, Low, Adaptive, Lowest |
+| Performance | How the game runs | Graphics, Performance, Battery saver, or Custom (your own mix of the settings below); **Test this phone** measures them |
+| | Graphics | Auto, High, Low, Adaptive, Lowest |
+| | Picture quality | Balanced, Quality (always full 1080p; next start) |
+| | Effects shading | Auto, Lighter, Full |
 | | Mode | Auto, Quality (full effects), Performance (3D at 720p, cooler) |
 | | Resolution | 720p, 1080p, 1440p (next start) |
 | | 3D render scale | Auto, or 35–100 %. Text and menus stay sharp |
@@ -91,8 +112,10 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 | | Shadows | Auto, Normal, Low, Lowest (next start) |
 | | Draw distance | 50–200 % for grass and field details (next start) |
 | | Power | Balanced, Battery saver |
+| | When nobody plays | 30 fps after 2 minutes without input, No change |
+| | Play for | Off, 1 to 4 hours |
 | | Textures | Auto, Full, Half |
-| Controls | | Button layout, remapping, rumble, camera sensitivity, fixed or floating sticks, L3 / R3, vibrate on press, touch control size, opacity and position |
+| Controls | | Button layout, remapping, rumble, camera sensitivity, invert camera, vibration strength, fixed or floating sticks, L3 / R3, vibrate on press, touch control size, opacity and position |
 | Mods, Cheats, Saves | | See [Mods and cheats](#mods-and-cheats) and [Saves and players](#saves-and-players) |
 | Online | Local play | Off, Solo, On, and online play in rooms on a room server (see [Local play](#local-play)) |
 | System | | Game clock (den skip), skip the opening, Continue at once, graphics driver, language, pause or keep playing in the background, Quit, Restart |
@@ -144,7 +167,7 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 
 ## Compatibility
 
-Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
+1.2's engine was played on a Galaxy S26+ (Snapdragon) in the developer's own build, 1.1 on a Galaxy S25+. Nothing else was tested by us.
 
 | GPU | Driver | Status |
 | --- | --- | --- |
@@ -159,8 +182,8 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 
 - Nintendo's online services are not available.
 - Wild Area water looks darker than on the Switch.
-- Frame generation is off in this release.
-- Dynamax crash on some phones (#211). If it happens to you, please attach the log.
+- Smooth motion is experimental: fast movement can show faint double edges.
+- Dynamax crash on some phones (#211): 1.2 fixes the memory failure behind it, but we could not confirm it on an affected phone.
 - Occasional short hitches during play.
 - If the new renderer misbehaves on your phone, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonshield/files` (for Sword, in its `0100ABF008968000` folder there) instead. Please also report the problem.
 
@@ -202,6 +225,8 @@ Galar Native is free software under the **GNU General Public License, version 3 
 - **[d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile)** and **nxnative** (MIT): the engine this is built on.
 - **Ryujinx** (MIT): shader translator. **[LibHac](https://github.com/Thealexbarney/LibHac)**: NSP / XCI reading.
 - **[libadrenotools](https://github.com/bylaws/libadrenotools)** (BSD-2-Clause) and **Mesa Turnip / PanVK**: custom drivers.
+- **[ZeroFG](https://github.com/ZeroFGLabs/ZeroFG)** (Apache-2.0): Smooth motion. **AMD FidelityFX Super Resolution 1** (MIT): the FSR 1 upscaler.
+- **[Peanuts Native](https://github.com/igawa6/peanuts-native)** (MIT): the GPU clock floor, the game notification, and ideas such as Play for and splitting a frame into parts.
 - **[Snapdragon Game Super Resolution](https://github.com/SnapdragonStudios/snapdragon-gsr)** (Qualcomm, BSD-3-Clause): the SGSR upscaler.
 - **[Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)**, **yuzu**: references.
 - **SPIRV-Cross**, **CPython**, **capstone**, **LZ4**, **libvpx**, **stb_vorbis**, **Vulkan Headers**, **DejaVu Sans**, **native_app_glue**.

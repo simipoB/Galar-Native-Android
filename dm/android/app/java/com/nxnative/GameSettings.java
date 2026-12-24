@@ -43,7 +43,15 @@ final class GameSettings {
         for (String[] g : games(c)) if (g[0].equalsIgnoreCase(id)) return g;
         return games(c).get(0);
     }
+    // An app with one game (build_apk.py --single-game): current_game may still name another one from an earlier version, and the engine reads that file itself
+    //   (android_main.c choose_game: another folder, another save). Written back to the app's own game before the engine starts
+    static void onlyGame(Context c) {
+        if (games(c).size() != 1) return;
+        String id = ""; try (BufferedReader r = new BufferedReader(new FileReader(new File(root(c), "current_game")))) { String l = r.readLine(); if (l != null) id = l.trim(); } catch (IOException e) { }
+        if (!id.isEmpty() && !id.equalsIgnoreCase(games(c).get(0)[0])) choose(c, games(c).get(0)[0]);
+    }
     static void choose(Context c, String id) {
+        if (games(c).size() == 1) id = games(c).get(0)[0];   // (an old shortcut to a game this app no longer offers)
         try (FileWriter w = new FileWriter(new File(root(c), "current_game"))) { w.write(id + "\n"); } catch (IOException e) { }
     }
     static File dir(Context c) {

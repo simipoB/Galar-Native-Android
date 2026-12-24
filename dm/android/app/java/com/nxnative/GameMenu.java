@@ -207,6 +207,23 @@ public final class GameMenu {
         }
         if (desc.getText().length() == 0) desc.setVisibility(View.GONE);
     }
+    // the modes (Preset.java): one tap writes a mode's settings together; Custom once any of them was changed by hand
+    private static void presets(Activity a) {
+        if (!Preset.offered(a)) return;
+        String cur = Preset.current(a); boolean later = false; for (String[] s : Preset.settings(a, Preset.GRAPHICS)) later |= RESTART.contains(s[0]);
+        LinearLayout c = card(a); titleRow(a, c, t(a, "How the game runs"), later ? t(a, "Applies next start") : null);
+        HorizontalScrollView hs = new HorizontalScrollView(a); hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = new LinearLayout(a); chips.setPadding(0, dp(a, 10), 0, dp(a, 6)); hs.addView(chips); c.addView(hs);
+        String[] ms = Preset.modes(a); String rec = Preset.recommended(a);
+        for (int i = 0; i <= ms.length; i++) {
+            final String m = i < ms.length ? ms[i] : Preset.CUSTOM; boolean on = m.equals(cur); if (i == ms.length && !on) break;   // (Custom: shown only while it is so)
+            TextView ch = text(a, Preset.name(a, m), 14, on ? Color.WHITE : TEXT, on); ch.setPadding(dp(a, 16), dp(a, 8), dp(a, 16), dp(a, 8));
+            ch.setBackground(on ? round(accent(a), dp(a, 18), 0, 0) : round(CHIP, dp(a, 18), 1, CARD_LINE));
+            if (i < ms.length) ch.setOnClickListener(v -> { if (!m.equals(Preset.current(a))) { Preset.apply(a, m, (k, x) -> set(a, k, x)); RESTART.add("DM_GRAPHICS"); } redraw(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(a, 8); chips.addView(ch, lp);
+        }
+        c.addView(text(a, Preset.describe(a, cur) + (cur.equals(rec) ? " (" + t(a, "Recommended") + ")" : ""), 13, SUB, false));
+    }
     private static void action(Activity a, String title, String sub, Runnable r) {
         LinearLayout c = card(a); LinearLayout row = titleRow(a, c, title, null);
         row.addView(text(a, "›", 22, SUB, false));
@@ -259,7 +276,7 @@ public final class GameMenu {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(a, 8); parent.addView(e, lp); return e;
     }
 
-    private static void set(Activity a, String key, String value) {
+    static boolean set(Activity a, String key, String value) {   // false: from the next start
         String was = GameSettings.get(a, key);
         GameSettings.set(a, key, value);
         // the float-target choices: this menu's "1" is the player's On. An older version's menu wrote "1" for its only choice, which the engine takes out once per
@@ -267,12 +284,14 @@ public final class GameMenu {
         if (key.startsWith("DM_VK_B10_")) GameSettings.set(a, "DM_MALI_ENV", "2");
         boolean now;
         if (a instanceof GameActivity && (key.equals("DM_FRAMEGEN") || key.equals("DM_FPS_TARGET"))) ((GameActivity) a).displayMode();
+        if (a instanceof GameActivity && key.equals("DM_POWER")) ((GameActivity) a).lowSaver = false;   // (the player's choice over the low battery's)
         if (a instanceof GameActivity && key.equals("DM_GYRO")) ((GameActivity) a).gyro();
         if (key.equals("DM_SAVE_SHARED") && value.equals("1") && android.os.Build.VERSION.SDK_INT >= 30 && !android.os.Environment.isExternalStorageManager())   // (save_place needs it)
             try { a.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + a.getPackageName()))); } catch (Exception e) { }   // (the sensor listened to only while it is on)   // (the screen's rate follows the pictures shown)
         if (key.equals("DM_PERF_OVERLAY")) { if (a instanceof GameActivity) ((GameActivity) a).perfOverlay(value.equals("on")); now = true; }
         else if (key.equals("DM_SUSTAINED")) { if (a instanceof GameActivity) ((GameActivity) a).sustained(); now = true; }
         else if (key.equals("DM_LANG")) now = true;
+        else if (key.equals("DM_PLAY_FOR")) { if (a instanceof GameActivity) ((GameActivity) a).power().goal(); now = true; }   // (Power.java: the goal's end from now)
         else if (key.equals("DM_RUMBLE")) {   // (controller / phone: at once; off and back on: the game's motors, from the next start)
             now = !value.equals("off") && !was.equals("off");
             try { nativeSetting(key, value); } catch (UnsatisfiedLinkError e) { }   // (the touch buttons' click follows Rumble unless set apart: touch_ui.c)
@@ -286,6 +305,7 @@ public final class GameMenu {
                 if (s > 0) GameSettings.set(a, "DM_WIDE_RATIO", String.format(java.util.Locale.ROOT, "%.4f", (double) l / s)); }
             if (value.equals("wide") || was.equals("wide")) now = false; }
         if (!now) RESTART.add(key);
+        return now;
     }
 
     // Settings changed this time that apply from the next start: a card at the top of every page with Restart now (players closed and opened the app by hand, or
@@ -358,7 +378,11 @@ public final class GameMenu {
         String[][] fgc = { { "", t(a, "Off"), "" },
             { "on", t(a, "On"), t(a, "On: a picture is made between each two of the game's frames, so 30 fps moves like 60. Only while the game holds its own frame rate; your input shows a little later") },
             { "lsfg", "Lossless Scaling", t(a, "Lossless Scaling: the in-between picture made by your own copy of Lossless Scaling's frame generation (sharper motion, needs a faster GPU)") } };
-        if (!GameSettings.frameGenDev(a)) { lockedNote(a, t(a, "Frame generation (experimental)")); } else {   // (locked off for now: android_main.c)
+        if (!GameSettings.frameGenDev(a) && GameSettings.galar(a)) {   // (ZeroFG only, the new engine; the old ones stay locked, android_main.c)
+            choice(a, "DM_FRAMEGEN", t(a, "Smooth motion (experimental)"), new String[][] { { "", t(a, "Off"), "" },
+                { "zerofg", t(a, "On"), t(a, "On: in-between pictures, so the game moves like 60 or 120 fps on a fast screen. Your input shows a little later, and it uses more battery; Play for turns it off when the battery needs it") } });
+            { String fn = framegenNote(a); if (fn != null) note(a, fn); }
+        } else if (!GameSettings.frameGenDev(a)) { lockedNote(a, t(a, "Frame generation (experimental)")); } else {   // (locked off for now: android_main.c)
         choice(a, "DM_FRAMEGEN", t(a, "Frame generation (experimental)"), GameSettings.hasLsfg(a) ? fgc : java.util.Arrays.copyOf(fgc, 2));
         { String fn = framegenNote(a); if (fn != null) note(a, fn); }   // (paused under 25 fps, or cut off for the GPU's time: said here, not only in the log)
         if (GameSettings.hasLsfg(a))   // Lossless Scaling's pictures a game frame (nvn_vk.c lsfg_mult); Auto: as many as the display's rate divides evenly
@@ -386,8 +410,12 @@ public final class GameMenu {
     private static void perf(Activity a) {
         String[] p = GameSettings.profile(a);
         note(a, t(a, "This phone: %s", p[1]));
+        presets(a);
+        if (Preset.offered(a) && a instanceof GameActivity) action(a, t(a, "Test this phone"), t(a, "About a minute and a half: runs each mode where you stand and measures the frame rate, late frames, power and heat, then says which one this phone holds. Walk around meanwhile. Your settings come back after it."), () -> {
+            android.os.PowerManager pm = a.getSystemService(android.os.PowerManager.class);
+            if (pm != null && pm.isPowerSaveMode()) { say(t(a, "Turn off the phone's battery saver first: it slows the phone.")); return; }
+            if (dlg != null) dlg.dismiss(); if (!DeviceCheck.start((GameActivity) a)) android.widget.Toast.makeText(a, t(a, "Not possible with the older engine"), android.widget.Toast.LENGTH_LONG).show(); });
         { String ie = inEffect(a); if (ie != null) note(a, ie); }
-        action(a, t(a, "Calibrate performance"), calibSub(a), () -> calibrate(a));
         heading(a, t(a, "Speed"));
         String g = t(a, p[2].equals("high") ? "High" : p[2].equals("auto") ? "Adaptive" : "Low");
         String[][] gfx = { { "", t(a, "Auto"), t(a, "Auto: this phone gets %s", g) }, { "high", t(a, "High"), t(a, "High: TV mode, 1080p, full effects") },
@@ -395,6 +423,16 @@ public final class GameMenu {
             // Lowest: handheld mode with the game's 3D render scale capped (Pokémon Sword / Shield: the engine's hle_resscale.c; Scarlet / Violet have no such scale)
             { "lowest", t(a, "Lowest"), t(a, GameSettings.paldea(a) ? "Lowest: handheld mode, 3D at 960x540, coolest" : "Lowest: 3D at 960x540, coolest") } };
         choice(a, "DM_GRAPHICS", t(a, "Graphics"), GameSettings.paldea(a) || GameSettings.arceus(a) ? java.util.Arrays.copyOf(gfx, 4) : gfx);   // (Lowest: Sword / Shield's render scale only)
+        // Picture quality (android_main.c picture_boot, DM_PICTURE): Sword / Shield, from the next start. Quality: the full 1080p held, the full shadow filters,
+        //   16x texture filtering, the swapchain at the screen's own size; heat takes the frame rate to 30 before the picture
+        if (GameSettings.galar(a)) choice(a, "DM_PICTURE", t(a, "Picture quality"), new String[][] {
+            { "", t(a, "Balanced"), t(a, "Balanced: the picture eases off where that keeps the frame rate steady") },
+            { "quality", t(a, "Quality"), t(a, "Quality: the game's full 1080p always, full shadow filtering, 16x texture filtering, upscaled sharply to your screen's own resolution. When the phone gets hot, 30 fps first, a softer picture only after. Pairs well with Smooth motion") } });
+        // Effects shading (gr_vk.c DM_GR_VRS, the fragment shading rate on the bloom / blur passes): Sword / Shield; Auto and Lighter switch while playing, Off from the next start
+        if (GameSettings.galar(a)) choice(a, "DM_GR_VRS", t(a, "Effects shading"), new String[][] {
+            { "", t(a, "Auto"), t(a, "Auto: glow and background blur shaded in 2x2 blocks only while the phone is hot or on battery saver, so it stays cooler before the picture gets softer") },
+            { "lighter", t(a, "Lighter"), t(a, "Lighter: glow and background blur always shaded in 2x2 blocks. A little cooler and faster; the glow is a touch blockier") },
+            { "0", t(a, "Full"), t(a, "Full: every pixel shaded, as the game does (from the next start)") } });
         // which engine draws (android_main.c: DM_RENDERER, read once at start; "" = native unless nr_fallback.h's marker switched this phone to the older engine).
         //   A player's pick stays in env.txt through updates, where the automatic switch is cleared by an update (a player's report, 12-14).
         //   Sword / Shield and Scarlet / Violet only, and not for a Switch 2 program (title ID 04...): the older engine has never run Switch 2 Scarlet
@@ -468,6 +506,20 @@ public final class GameMenu {
         // Battery saver (android_main.c power_saver, #333): live
         if (!GameSettings.arceus(a)) choice(a, "DM_POWER", t(a, "Power"), new String[][] { { "", t(a, "Balanced"), t(a, "Balanced: the best picture this phone holds at a steady frame rate") },
             { "saver", t(a, "Battery saver"), t(a, "Battery saver: a cooler phone and a longer battery: 30 fps on Auto, a lighter picture, and it eases off sooner when the phone warms up") } });
+        if (GameSettings.galar(a)) {
+            // 30 fps while nobody plays (android_main.c idle_frame, DM_IDLE_FPS): live
+            choice(a, "DM_IDLE_FPS", t(a, "When nobody plays"), new String[][] { { "", t(a, "30 fps"), t(a, "30 fps after 2 minutes without a button or touch, your own frame rate again at the first input") },
+                { "0", t(a, "No change"), t(a, "No change: always your own frame rate") } });
+        }
+        // Play for (Power.java, after Peanuts Native's battery target): the phone's measured power kept under what the battery left gives for that long, by itself
+        if (!GameSettings.arceus(a)) {
+            choice(a, "DM_PLAY_FOR", t(a, "Play for"), new String[][] { { "", t(a, "Off"), t(a, "Off: your own Power and 3D render scale, always") },
+                { "60", "1 h", t(a, "Keeps the battery going for an hour from now: Battery saver, then a lower 3D scale, only when needed; back up when there is room") },
+                { "120", "2 h", t(a, "Keeps the battery going for 2 hours from now: Battery saver, then a lower 3D scale, only when needed; back up when there is room") },
+                { "180", "3 h", t(a, "Keeps the battery going for 3 hours from now: Battery saver, then a lower 3D scale, only when needed; back up when there is room") },
+                { "240", "4 h", t(a, "Keeps the battery going for 4 hours from now: Battery saver, then a lower 3D scale, only when needed; back up when there is room") } });
+            if (a instanceof GameActivity) note(a, ((GameActivity) a).power().summary());
+        }
         // a slider (the user, 2026-11-19): the leftmost position Auto, then 35 % (Sword / Shield: budget GPUs such as the Adreno 610 / 613 or Mali-G52; Legends: Arceus
         //   from 50 %, as low as its own setting goes) to 100 % in steps of 5; stored as before ("" Auto, "0.85"), so env.txt and the engine are unchanged
         // Scarlet / Violet: only on the native renderer (its own target scale, nr_res_host; the older engine has no scale for them). Legends: Arceus from 35 % there too
@@ -539,7 +591,16 @@ public final class GameMenu {
             // gyro aiming (GameActivity.gyro, hle_hid.c): the phone's gyroscope turns the camera, at the camera sensitivity above
             choice(a, "DM_GYRO", t(a, "Gyro aiming"), new String[][] { { "", t(a, "Off"), t(a, "Off: moving the phone does nothing") },
                 { "aim", t(a, "While aiming"), t(a, "While aiming (ZL held): turn and tilt the phone to aim") }, { "on", t(a, "Always"), t(a, "Always: turning the phone turns the camera") } });
+            slider(a, t(a, "Gyro sensitivity"), "DM_GYRO_SENS", 4, 80, 20, v -> (v * 5) + " %", v -> String.valueOf(v * 5),
+                   st -> { try { return Math.max(4, Math.min(80, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
+            // the camera while aiming (ZL held), on top of the camera's own speed: the finger, the stick and a controller alike (hle_hid.c dm_cam_aim_pct)
+            slider(a, t(a, "Aiming sensitivity"), "DM_AIM_SENS", 4, 40, 20, v -> (v * 5) + " %", v -> v == 20 ? "" : String.valueOf(v * 5),
+                   st -> { try { return Math.max(4, Math.min(40, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
         }
+        choice(a, "DM_INVERT_CAM", t(a, "Invert camera"), new String[][] { { "", t(a, "Off"), "" }, { "y", t(a, "Up / down"), t(a, "Up / down: push up to look down") },
+            { "x", t(a, "Left / right"), t(a, "Left / right: push left to look right") }, { "xy", t(a, "Both"), "" } });
+        slider(a, t(a, "Vibration strength"), "DM_RUMBLE_LEVEL", 2, 20, 20, v -> (v * 5) + " %", v -> v == 20 ? "" : String.valueOf(v * 5),
+               st -> { try { return Math.max(2, Math.min(20, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
         heading(a, t(a, "Touch controls"));
         // the sticks (touch_ui.c float_on): fixed where the layout puts them, or floating (the left one comes to the thumb; the right half drags the camera)
         choice(a, "DM_TOUCH_STICKS", t(a, "Sticks"), new String[][] { { "", t(a, "Fixed"), t(a, "Fixed: the sticks stay where they are drawn, as on Joy-Cons") },
@@ -818,7 +879,7 @@ public final class GameMenu {
     //   with the current save kept as save.before-import-* (as an import); then Restart
     private static void backups(Activity a) {
         heading(a, t(a, "Save backups"));
-        note(a, t(a, "A copy of your save is made each time the game starts after you played. Put one back and the game uses it from the next start; your current save is kept as a backup too."));
+        note(a, t(a, "A copy of your save is made each time the game starts after you played, and every 20 minutes while you play once the game has saved. Put one back and the game uses it from the next start; your current save is kept as a backup too."));
         File root = GameSettings.saveRoot(a); File[] k = root.listFiles((d, n) -> n.startsWith("save.auto-"));
         if (k == null || k.length == 0) { note(a, t(a, "No backups yet: the first is made at the next start.")); return; }
         java.util.Arrays.sort(k, (x, y) -> y.getName().compareTo(x.getName()));

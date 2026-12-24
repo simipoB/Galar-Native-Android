@@ -1141,6 +1141,128 @@ void *dm_gfl_pool_fail(uint8_t *pool, uint64_t size, uint8_t *sp, uint64_t align
     if (k < 2) ((void (*)(void *))(g_gfl_main + 0x6614e0))(pool);   // (the pool's dump through its own vtable function: takes the pool's lock, let go above)
     return r;
 }
+// The pool's reallocate (main+0xad0, the same pool object: lock at +0xb0 / +0xa4, the TLSF at +0x28) calls the TLSF itself (allocate main+0x660430, block size
+//   main+0x660670, free main+0x660550), not the pool's allocate / deallocate that the two patches above sit on. So an emergency block reaching it (a vector that grows,
+//   a buffer resized) had its size read from a TLSF header that isn't there (the bytes before it: another block's or zero) and was then freed into the TLSF it never
+//   came from, which corrupts the pool and crashes later somewhere else; and a reallocate the pool could not fit returned null with no emergency memory. Two more
+//   branches (DM_POOL_EMERGENCY=0 leaves them out with the rest): at +0xb44 (old block given) an emergency block goes to dm_gfl_pool_realloc mode 0 (moved, back
+//   into the pool if it fits now, its old pages given back), and at +0xbdc (the TLSF had no room for the new size) mode 1 gives emergency memory, copies the old
+//   block's bytes and frees it into the TLSF as the game's own path would. Both run under the pool's lock, as the game's reallocate does (Galar #383 #411 #417)
+static size_t emg_run_bytes(const uint8_t *p) {
+    if (!g_emg || p < g_emg || p >= g_emg + GFL_EMG_SIZE) return 0;
+    size_t off = (size_t)(p - g_emg), i = off / g_emg_pg; if (off % g_emg_pg) return 0;
+    pthread_mutex_lock(&g_emg_mu); size_t n = g_emg_run[i]; pthread_mutex_unlock(&g_emg_mu);
+    return n * g_emg_pg;
+}
+void *dm_gfl_pool_realloc(uint8_t *pool, uint8_t *old, uint64_t size, uint8_t *sp, int failed);
+void *dm_gfl_pool_realloc(uint8_t *pool, uint8_t *old, uint64_t size, uint8_t *sp, int failed) {
+    void *(*tl_alloc)(void *, uint64_t, uint64_t) = (void *(*)(void *, uint64_t, uint64_t))(void *)(g_gfl_main + 0x660430);
+    void (*tl_free)(void *, void *) = (void (*)(void *, void *))(void *)(g_gfl_main + 0x660550);
+    uint64_t align = *(uint64_t *)sp; if (!align) align = 16;   // (the reallocate's [sp]: 16, or the old block's alignment once its size was read)
+    static int n; int k = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
+    if (!failed) {   // the old block is an emergency block
+        size_t run = emg_run_bytes(old);
+        if (!run) { if (k < 40) LOG("[RED] the game resized %p in the emergency area, not a block start: it gets nothing", (void *)old); return NULL; }
+        if (!size) { dm_gfl_pool_free(pool, old); return NULL; }   // (the game's own: a resize to 0 frees)
+        if (size <= run) return old;   // (fits in its pages: kept where it is, as the game keeps a block that shrinks)
+        int got = 0; void *r = tl_alloc(pool + 0x28, size, align); if (!r) r = emg_alloc(size, align, &got);
+        if (k < 40) LOG("the game resized an emergency block of %zu KB to %llu KB: %s", run >> 10, (unsigned long long)(size >> 10), !r ? "no room anywhere, it gets nothing" : got ? "a larger emergency block" : "back into its pool");
+        if (!r) return NULL;
+        memcpy(r, old, run); dm_gfl_pool_free(pool, old);
+        return r;
+    }
+    int got; void *r = emg_alloc(size, align, &got);   // the TLSF had no room for the new size
+    if (k < 40) LOG("[RED] the game's memory pool %p could not resize %p to %llu bytes (%.2f MB): %s", (void *)pool, (void *)old, (unsigned long long)size, size / 1048576.0,
+                    got ? "given emergency memory" : "the emergency area has no room either, the game gets nothing");
+    if (!r) return NULL;
+    if (old) { uint64_t os = *(uint64_t *)(sp + 8); memcpy(r, old, os < size ? os : size); tl_free(pool + 0x28, old); }
+    return r;
+}
+static int galar_pool_realloc(module_t *m, int64_t p0, int64_t p1, int64_t end) {
+    static const uint64_t W[6] = { 0xb44, 0xb48, 0xb80, 0xb84, 0xbdc, 0xbe0 };
+    // CBZ X20, +0xb6c / ADD X0, X19, #0x28 / BL main+0x660430 / CBZ X0, +0xbdc / MOV X20, XZR / LDXR XZR, [X24]
+    static const uint32_t O[6] = { 0xb4000154u, 0x9100a260u, 0x94197e2cu, 0xb40002c0u, 0xaa1f03f4u, 0xc85f7f1fu };
+    if (!words_are(m, p0, p1, W, O, 6)) { LOG("[RED] %s: emergency memory for the pool's reallocate not applied (its code differs)", m->name); return 0; }
+    int64_t c3 = end - 480, c4 = end - 352; static const uint8_t z[128];
+    if (c3 < p0 || memcmp(m->base + c3, z, 112) || memcmp(m->base + c4, z, 64) || llabs(c3 - (int64_t)W[0]) >= (1ll << 27)) {
+        LOG("[RED] %s: emergency memory for the pool's reallocate not applied (no free code space in reach)", m->name); return 0; }
+#define RB(from, to) (0x14000000u | (uint32_t)((((int64_t)(to)) - (int64_t)(from)) >> 2 & 0x3ffffff))
+#define RLDR(from, lit, rt) (0x58000000u | (uint32_t)(((((int64_t)(lit)) - (int64_t)(from)) >> 2 & 0x7ffff) << 5) | (rt))
+    uint64_t lo = (uint64_t)(uintptr_t)g_emg, hi = lo + GFL_EMG_SIZE, fn = (uint64_t)(uintptr_t)dm_gfl_pool_realloc, ent = (uint64_t)(uintptr_t)dm_bigstack_enter;
+    uint32_t a[28] = { 0 };   // at +0xb44: no old block → +0xb6c; one outside the emergency area → +0xb48; one inside → mode 0
+    a[0] = 0xb5000054u;                       // CBNZ X20, [2]
+    a[1] = RB(c3 + 4, 0xb6c);                 // B +0xb6c                (no old block: the game's own path)
+    a[2] = RLDR(c3 + 8, c3 + 80, 16);         // LDR X16, lo
+    a[3] = RLDR(c3 + 12, c3 + 88, 17);        // LDR X17, hi
+    a[4] = 0xeb10029fu;                       // CMP X20, X16
+    a[5] = 0x54000183u;                       // B.LO [17]
+    a[6] = 0xeb11029fu;                       // CMP X20, X17
+    a[7] = 0x54000142u;                       // B.HS [17]
+    a[8] = 0xaa1303e0u;                       // MOV X0, X19             the pool
+    a[9] = 0xaa1403e1u;                       // MOV X1, X20             the old block
+    a[10] = 0xaa1503e2u;                      // MOV X2, X21             the new size
+    a[11] = 0x910003e3u;                      // MOV X3, SP              (the reallocate's frame)
+    a[12] = 0x52800004u;                      // MOV W4, #0              mode 0
+    a[13] = RLDR(c3 + 52, c3 + 96, 16);       // LDR X16, dm_gfl_pool_realloc
+    a[14] = RLDR(c3 + 56, c3 + 104, 17);      // LDR X17, dm_bigstack_enter
+    a[15] = 0xd63f0220u;                      // BLR X17
+    a[16] = 0x14000000u | 2;                  // B [18]
+    a[17] = RB(c3 + 68, 0xb48);               // B +0xb48                (not ours: the game's own path)
+    a[18] = 0xaa0003f4u;                      // MOV X20, X0             the reallocate's result
+    a[19] = RB(c3 + 76, 0xbe0);               // B +0xbe0                (unlock, return x20)
+    memcpy(&a[20], &lo, 8); memcpy(&a[22], &hi, 8); memcpy(&a[24], &fn, 8); memcpy(&a[26], &ent, 8);
+    uint32_t b[14] = { 0 };   // at +0xbdc: the TLSF had no room → mode 1
+    b[0] = 0xaa1303e0u; b[1] = 0xaa1403e1u; b[2] = 0xaa1503e2u; b[3] = 0x910003e3u;   // pool, old (or 0), size, frame
+    b[4] = 0x52800024u;                       // MOV W4, #1              mode 1
+    b[5] = RLDR(c4 + 20, c4 + 40, 16);        // LDR X16, dm_gfl_pool_realloc
+    b[6] = RLDR(c4 + 24, c4 + 48, 17);        // LDR X17, dm_bigstack_enter
+    b[7] = 0xd63f0220u;                       // BLR X17
+    b[8] = 0xaa0003f4u;                       // MOV X20, X0
+    b[9] = RB(c4 + 36, 0xbe0);                // B +0xbe0
+    memcpy(&b[10], &fn, 8); memcpy(&b[12], &ent, 8);
+    memcpy(m->base + c3, a, sizeof a); memcpy(m->base + c4, b, sizeof b);
+    __builtin___clear_cache((char *)(m->base + c3), (char *)(m->base + c3 + sizeof a)); __builtin___clear_cache((char *)(m->base + c4), (char *)(m->base + c4 + sizeof b));
+    uint32_t j1 = RB(W[0], c3), j2 = RB(W[4], c4);
+    memcpy(m->base + W[0], &j1, 4); memcpy(m->base + W[4], &j2, 4);
+    __builtin___clear_cache((char *)(m->base + W[0]), (char *)(m->base + W[0] + 4)); __builtin___clear_cache((char *)(m->base + W[4]), (char *)(m->base + W[4] + 4));
+#undef RB
+#undef RLDR
+    LOG("%s: emergency memory for the pool's reallocate too: its emergency blocks move instead of reaching the pool's own code, and a resize the pool can't fit gets emergency memory", m->name);
+    return 1;
+}
+// The crash right after Eternatus's dialogue (#411): the function that turns an outfit's name into a character's clothes (main+0xbc1c90) looks the outfit up in the
+//   game's table (main+0xb979d0, null when there is none by that name) and reads the answer without a check (+0xbc1d7c). A null now takes the function's own way out
+//   for an unknown sex (+0xbc2048, nothing written): its 17 callers fill the clothes with "none" before the call or pass a character's current ones, so the character
+//   keeps what it wore. The cave is the 64 bytes below galar_pool_realloc's, checked free. DM_OUTFIT_GUARD=0 leaves it out
+static void dm_outfit_missing(uint64_t hash, uint32_t sex) { static unsigned n; unsigned k = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
+    if (k < 20) LOG("[RED] the game asked for an outfit its table does not have (%016llx, sex %u): the character keeps its clothes (the game would have crashed here)", (unsigned long long)hash, sex); }
+static int galar_outfit_guard(module_t *m, int64_t p0, int64_t p1) {
+    const char *e = getenv("DM_OUTFIT_GUARD"); if (e && !strcmp(e, "0")) return 0;
+    int64_t d; if (!galar_shift(m, &d)) return 0;
+    uint64_t W[4] = { 0xbc1d74 + (uint64_t)d, 0xbc1d7c + (uint64_t)d, 0xbc1d80 + (uint64_t)d, 0xbc2048 + (uint64_t)d };
+    // STR X8, [SP, #0x18] / LDRSW X8, [X0] / SUB X8, X0, X8 / LDP X29, X30, [SP, #0x50]
+    static const uint32_t O[4] = { 0xf9000fe8u, 0xb9800008u, 0xcb080008u, 0xa9457bfdu };
+    if (!words_are(m, p0, p1, W, O, 4)) { LOG("[RED] %s: missing outfit check not applied (its code differs)", m->name); return 0; }
+    int64_t end = m->patch_off < 0 ? p1 : (int64_t)m->size, c = end - 544; static const uint8_t z[64];
+    if (c < p0 || memcmp(m->base + c, z, 64) || llabs(c - (int64_t)W[1]) >= (1ll << 27)) { LOG("[RED] %s: missing outfit check not applied (no free code space in reach)", m->name); return 0; }
+    uint32_t w[14] = {
+        0xb4000060u,   // [0]  CBZ X0, [3]
+        O[1],          // [1]  LDRSW X8, [X0]         (the game's own)
+        0x14000000u | (uint32_t)(((int64_t)W[2] - (c + 8)) >> 2 & 0x3ffffff),    // [2]  B +0xbc1d80
+        0xf9400fe0u,   // [3]  LDR X0, [SP, #0x18]    the outfit's name (hash)
+        0x2a1703e1u,   // [4]  MOV W1, W23            the sex
+        0x580000b0u,   // [5]  LDR X16, [10]          dm_outfit_missing
+        0x580000d1u,   // [6]  LDR X17, [12]          dm_bigstack_enter
+        0xd63f0220u,   // [7]  BLR X17                (the way out reloads x19..x25, x29, x30 from the frame; the function returns nothing)
+        0x14000000u | (uint32_t)(((int64_t)W[3] - (c + 32)) >> 2 & 0x3ffffff),   // [8]  B +0xbc2048
+        0xd503201fu, 0, 0, 0, 0 };
+    uint64_t fn = (uint64_t)(uintptr_t)dm_outfit_missing, ent = (uint64_t)(uintptr_t)dm_bigstack_enter; memcpy(&w[10], &fn, 8); memcpy(&w[12], &ent, 8);
+    memcpy(m->base + c, w, sizeof w); __builtin___clear_cache((char *)(m->base + c), (char *)(m->base + c + sizeof w));
+    uint32_t br = 0x14000000u | (uint32_t)((c - (int64_t)W[1]) >> 2 & 0x3ffffff); memcpy(m->base + W[1], &br, 4);
+    __builtin___clear_cache((char *)(m->base + W[1]), (char *)(m->base + W[1] + 4));
+    LOG("%s: an outfit missing from the game's table no longer closes the game (DM_OUTFIT_GUARD)", m->name);
+    return 1;
+}
 static int galar_pool_dump(module_t *m, int64_t p0, int64_t p1) {
     const char *e = getenv("DM_POOL_DUMP"); if (e && !strcmp(e, "0")) return 0;
     int64_t d; if (!galar_shift(m, &d)) return 0; (void)d;   // (the allocator sits at the same address in Sword and Shield)
@@ -1200,6 +1322,7 @@ static int galar_pool_dump(module_t *m, int64_t p0, int64_t p1) {
         __builtin___clear_cache((char *)(m->base + cave2), (char *)(m->base + cave2 + sizeof dc));
         uint32_t b2 = 0x14000000u | (uint32_t)((cave2 - (int64_t)W[3]) >> 2 & 0x3ffffff); memcpy(m->base + W[3], &b2, 4);
         __builtin___clear_cache((char *)(m->base + W[3]), (char *)(m->base + W[3] + 4));
+        { const char *re = getenv("DM_POOL_REALLOC"); if (!(re && !strcmp(re, "0"))) emg += galar_pool_realloc(m, p0, p1, end); }   // (DM_POOL_REALLOC=0: left out alone)
     }
     uint32_t br = 0x14000000u | (uint32_t)((cave - (int64_t)W[0]) >> 2 & 0x3ffffff); memcpy(m->base + W[0], &br, 4);
     __builtin___clear_cache((char *)(m->base + W[0]), (char *)(m->base + W[0] + 4));
@@ -1247,6 +1370,51 @@ static int gr_hooks(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: DM_GR: the game renderer: %d of %s's graphics functions go to the host", m->name, n, gi == 1 ? "Shield 1.3.2" : gi == 2 ? "Sword 1.3.2" : "Legends: Arceus 1.1.1");
     return n;
 }
+// The game's own functions with ours around them (dt.h the tool, wraps.c what is wrapped): in after every other patch, so a place one of those changed is refused
+#include "dt.h"
+extern int dt_seal(dt_area *) __attribute__((weak)); extern int dt_open(dt_area *, uint8_t *, uint64_t) __attribute__((weak)); extern int dt_replace(dt_area *, void *, const void *, void **) __attribute__((weak));
+extern int dt_check(dt_area *, void *, dt_rec *) __attribute__((weak)); extern int dm_wraps(uint8_t *, uint64_t, dt_area *, int, int (*)(uint64_t, uint32_t)) __attribute__((weak));
+static dt_area g_dt; static const module_t *g_dt_m; static int64_t g_dt_p0, g_dt_p1;
+static int dt_ok(uint64_t off, uint32_t n) { return !overlaps_rewrite(g_dt_m, off, n, g_dt_p0, g_dt_p1); }
+static int wraps(module_t *m, int64_t p0, int64_t p1, int game) {
+    g_dt_m = m; g_dt_p0 = p0; g_dt_p1 = p1;
+    int n = dm_wraps ? dm_wraps(m->base, m->text_end, &g_dt, game, dt_ok) : 0;
+    if (g_dt.p && !dt_seal(&g_dt)) die("%s: the wraps' code cannot be made executable", m->name);
+    return n;
+}
+// The SDK's mutex looks again a few times before it queues in the kernel (enter_look.c says why). DM_ENTER_LOOK=<looks>, 0: off; unset: on for Legends: Arceus, off for Sword / Shield (few lock calls, not measured there). Four words, checked first with the three places it goes back to
+void *dm_enter_look_install(uint8_t *sdk, const uint32_t back[3], int looks);
+static int enter_look(module_t *m, int64_t p0, int64_t p1) {
+    static const struct { uint32_t at, back[3], w[3]; int looks; } S[] = {   // back: ask the kernel, store the tag, look again
+        { 0x3516e4, { 0x3516f4, 0x3516d4, 0x351720 }, { 0x12017900u, 0x8808fe74u, 0x885ffe68u }, 64 },     // Legends: Arceus 1.1.1
+        { 0x32f7c0, { 0x32f7d0, 0x32f7b4, 0x32f7fc }, { 0x12017900u, 0x8808fe74u, 0x885ffe68u }, 0 } };   // Sword / Shield 1.3.2
+    static const uint32_t o[4] = { 0x37f00088u, 0x32020109u, 0x880afe69u, 0x3500018au };
+    const char *e = getenv("DM_ENTER_LOOK"); if (e && *e && atoi(e) <= 0) return 0;
+    for (int i = 0; i < 2; i++) {
+        if (S[i].back[2] + 4 > m->text_end || memcmp(m->base + S[i].at, o, 16) || overlaps_rewrite(m, S[i].at, 16, p0, p1)) continue;
+        int ok = 1; for (int k = 0; k < 3; k++) ok &= !memcmp(m->base + S[i].back[k], &S[i].w[k], 4);
+        if (!ok) continue;
+        int looks = e && *e ? atoi(e) : S[i].looks; if (looks <= 0) return 0;
+        uint64_t a = (uint64_t)(uintptr_t)dm_enter_look_install(m->base, S[i].back, looks); if (!a) return 0;
+        uint32_t w[4] = { 0x58000050u, 0xd61f0200u, (uint32_t)a, (uint32_t)(a >> 32) };   // LDR X16, #8 / BR X16 / .quad stub
+        memcpy(m->base + S[i].at, w, 16); mod_page_note(m, S[i].at, 16);
+        return 1;
+    }
+    if (e && *e) LOG("[RED] %s: DM_ENTER_LOOK: this SDK's mutex code is not a known one, left as it is", m->name);
+    return 0;
+}
+// Sword / Shield 1.3.2's condition variable: Signal (sdk+0x32f180) and Broadcast (+0x32f190) enter the kernel even when nobody waits: 134-150k calls in 10 s against 10k waits, most
+//   from the main thread. The waiter word is read first, as Legends: Arceus's newer SDK does itself (sdk+0x3510c0) and as hle_thread.c's 0x1D does after the entry (0: nothing to do; a
+//   waiter sets the word before its mutex is released). The two unused words behind each function make the room. DM_CV_LOOK=0: the game's code as it is
+static int cv_look(module_t *m, int64_t p0, int64_t p1) {
+    const char *e = getenv("DM_CV_LOOK"); if (e && *e && atoi(e) <= 0) return 0;
+    static const uint32_t ret = 0xd65f03c0u, o[2][4] = { { 0x320003e1u, 0x14013e70u, 0, 0 }, { 0x12800001u, 0x14013e6cu, 0, 0 } },
+        n[2][4] = { { 0xb9400008u, 0x34ffff88u, 0x320003e1u, 0x14013e6eu }, { 0xb9400008u, 0x34ffff08u, 0x12800001u, 0x14013e6au } };   // ldr w8, [x0] / cbz w8, +0x32f174 (ret) / mov w1, #1 or #-1 / b +0x37eb44
+    if (0x32f1a0 > m->text_end || memcmp(m->base + 0x32f174, &ret, 4) || memcmp(m->base + 0x32f180, o, sizeof o) || overlaps_rewrite(m, 0x32f180, sizeof o, p0, p1)) return 0;   // (another SDK)
+    memcpy(m->base + 0x32f180, n, sizeof n); mod_page_note(m, 0x32f180, sizeof n);
+    LOG("%s: a condition variable nobody waits on is not signalled in the kernel (DM_CV_LOOK=0: as before)", m->name);
+    return 2;
+}
 // Photo mode (photo.c; on by default, DM_PHOTO=0 leaves it out) for Sword and Shield 1.3.2: the main 3D view's update calls main+0x607670, which builds the view's
 //   matrices from the active camera, from one place, BL at +0x6033a4 (the view's camera *(view+0x128) in X0, the active camera in X1). That BL goes to two padding
 //   gaps after unconditional branches: +0x603408 holds LDR X16, <literal> / BR X16, +0x603468 the literal, photo.c's dm_photo_galar_viewcam (no 16-byte gap in this
@@ -1277,16 +1445,18 @@ static int galar_photo_patch(module_t *m, int64_t p0, int64_t p1) {
 }
 static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, int modded) {
     (void)modded;
+    if (!strcmp(m->name, "sdk")) return enter_look(m, p0, p1) + cv_look(m, p0, p1);
     if (strcmp(m->name, "main")) return 0;
     int n = bmod_apply(m, lim, p0, p1);
     if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
     if (!strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) return n + arc_wide(m, lim, p0, p1) + arc_res(m, p0, p1) + arc_wide_render(m, p0, p1) + arc_pool_retry(m, lim, p0, p1) + arc_scale(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Arceus 1.1.1: its 60 is hle_nvn.c arc_step, not the Sword / Shield patch; the game renderer after its patches)
     n += wide_patch(m, lim, p0, p1);
     n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1) + galar_intro_skip(m, p0, p1);
-    n += galar_pool_dump(m, p0, p1);
+    n += galar_pool_dump(m, p0, p1) + galar_outfit_guard(m, p0, p1);
     n += galar_res_patch(m, p0, p1);   // (before wide_render_patch: with a resolution chosen, that one finds its words changed and stays out)
     n += wide_render_patch(m, p0, p1);
     n += gr_hooks(m, p0, p1);
+    { int64_t d; n += wraps(m, p0, p1, galar_shift(m, &d)); }
     { int sc = swsh_sched(m, p0, p1); if (sc) return n + sc + galar_photo_patch(m, p0, p1); }   // (fixed 60: the game's own 60 Hz scheduler in place of the patch below)
     n += fps_patch(m, lim, p0, p1);
     return n + galar_photo_patch(m, p0, p1);   // (last: it takes the step word the frame-rate patches settled on)

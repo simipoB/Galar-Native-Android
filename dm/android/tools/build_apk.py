@@ -73,6 +73,7 @@ def main():
     ap.add_argument('--libs', required=True); ap.add_argument('--pylib', required=True); ap.add_argument('--capstone-py', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--ks', default=os.path.join(ANDROID, 'probe/out/debug.keystore')); ap.add_argument('--bt'); ap.add_argument('--jar'); ap.add_argument('--name')
     ap.add_argument('--game', default='01008DB008C2C000'); ap.add_argument('--package'); ap.add_argument('--version', type=int, default=12); ap.add_argument('--version-name', help='the version players see (default 0.<version>; 1.0 from v1.0 on)')
+    ap.add_argument('--single-game', action='store_true', help="the app offers only --game, not the others its engine runs (Shield without Sword's card)")
     ap.add_argument('--official', action='store_true')   # a release: fail unless --ks is the release key (BuildSigner.RELEASE_CERT)
     ap.add_argument('--debuggable', action='store_true', help='test builds: adb run-as can reach the private storage of the app')
     ap.add_argument('--profileable', action='store_true', help='test builds: simpleperf over adb can profile the app (<profileable android:shell="true"/>), without making it debuggable')
@@ -185,8 +186,12 @@ def main():
             if os.path.isfile(p): z.write(p, 'assets/' + f)
         seed = g.table('vk_pipelines_seed.bin')   # the pipelines the game used on a phone (android_main.c copies it into the game folder; nvn_vk.c builds them before the game starts)
         if seed.is_file(): z.write(str(seed), 'assets/vk_pipelines_seed.bin')
+        seed = g.table('nr_pipelines_seed.bin')   # the same for the native renderer (dm/gfx/native/nr_shader.c)
+        if seed.is_file(): z.write(str(seed), 'assets/nr_pipelines_seed.bin')
+        seed = g.table('nr_area_pipelines.bin')   # every field area's, made offline (gfx/tools/area_pipelines.py), built when the area loads
+        if seed.is_file(): z.write(str(seed), 'assets/nr_area_pipelines.bin')
         z.writestr('assets/shader_chain', shader_chain(g) + '\n' + ''.join(c + '\n' for c in chain_compat(g)))   # (then the older chains with the same output, dmsh_chain_compat.h: SetupActivity takes those packs too)   # the launcher sends players back to setup when their shader pack was made for another chain
-        z.writestr('assets/games', ''.join(f'{f.id}\t{f.get("name")}\t{_game.file_stem(f)}\t{list(f.builds().values())[-1]["display"]}\t{"heavy" if f.get("android_heavy", "off") == "on" else ""}\n' for f in fam))   # the games this app runs, its own first, with the version they need (GameSettings.games)
+        z.writestr('assets/games', ''.join(f'{f.id}\t{f.get("name")}\t{_game.file_stem(f)}\t{list(f.builds().values())[-1]["display"]}\t{"heavy" if f.get("android_heavy", "off") == "on" else ""}\n' for f in (fam[:1] if a.single_game else fam)))   # the games this app runs, its own first, with the version they need (GameSettings.games)
         z.writestr('assets/setup_from', ''.join(f'{f.id}\t{f.get("setup_from_app")}\n' for f in fam if f.get('setup_from_app', '')))   # an installed app a game can be set up from (SetupActivity)
         z.writestr('assets/app', f'{a.name}\t{g.get("app_repo", "github.com/simipoB/Galar-Native-Android")}\n')   # the app's name and where its official releases are (SetupActivity)
         for t in sorted(glob.glob(os.path.join(ANDROID, 'app/assets/lang/*.tsv'))): z.write(t, 'assets/lang/' + os.path.basename(t))   # the app's text in other languages (T.java)
@@ -205,6 +210,9 @@ def main():
                ('libvpx.txt', [T3 + 'libvpx/LICENSE', T3 + 'libvpx/PATENTS'], 'libvpx', "VP9 video decoder (the games' movies)"),
                ('stb_vorbis.txt', [T3 + 'stb_vorbis/LICENSE'], 'stb_vorbis', "Ogg Vorbis audio decoder (the movies' sound)"),
                ('sgsr.txt', [T3 + 'sgsr/LICENSE'], 'Snapdragon Game Super Resolution', 'the sharp upscaler'),
+               ('fsr1.txt', [T3 + 'fsr1/license.txt'], 'FidelityFX Super Resolution 1', 'the FSR 1 upscaler'),
+               ('zerofg.txt', [T3 + 'zerofg/LICENSE'], 'ZeroFG', 'Smooth motion: the in-between pictures (used under Apache-2.0)'),
+               ('peanuts-native.txt', [T3 + 'peanuts-native/LICENSE'], 'Peanuts Native', 'the GPU clock floor and the game notification'),
                ('ryujinx.txt', [T3 + 'ryujinx/LICENSE.txt'], 'Ryujinx shader translator', 'turns the Switch shaders into Vulkan ones'),
                ('vulkan-headers.txt', [T3 + 'vulkan-headers/LICENSE.md'], 'Vulkan headers', 'the Vulkan interface'),
                ('dxbc-spirv.txt', [T3 + 'dxbc-spirv/LICENSE', T3 + 'dxbc-spirv/submodules/spirv_headers/LICENSE'], 'dxbc-spirv', "converts your Lossless Scaling's shaders for Vulkan"),

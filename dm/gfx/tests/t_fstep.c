@@ -1,6 +1,7 @@
 // Frame step controller unit tests (nvn_fstep.h): frames are simulated in vsyncs. A frame whose work w fits its hold k stays on screen k vsyncs; a longer one takes w
 // (the next frame starts at once, as the display-link wait does when behind). Game time is the sum of the steps, real time the sum of the frame times.
 #include "../nvn/nvn_fstep.h"
+#include "../nvn/nvn_hold.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -18,8 +19,39 @@ static void run(sim *m, int n, double w, int kmin, int kmax, int fixed) {
     }
 }
 
+// Sword / Shield in 120 Hz slots on a screen of hz (nvn_frame.c vstep_tick): the screen shows a frame for whole refreshes, 40 on 60 Hz for two; work in ms. hold: the
+//   slots of 8.33 ms each frame is held, which is also the game's step
+typedef struct { nvn_fstep s; hold_screen scr; int per, hold, k3, n; double t, real, game; } gal;
+static void gal_run(gal *g, double secs, int hz, double work, int turbo, int live30, int cap40) {
+    double e = g->t + secs * 1000, r = hz ? 1000.0 / hz : 1000.0 / 120, slot = 1000.0 / 120; g->real = g->game = 0; g->k3 = g->n = 0; if (!g->per) { g->per = 1; g->hold = cap40 ? 3 : 2; }
+    while (g->t < e) {
+        double shown = ceil((g->hold * slot > work ? g->hold * slot : work) / r - 0.44) * r; g->t += shown; g->real += shown; g->game += g->hold * slot; g->k3 += g->hold == 3; g->n++;
+        int slow = hold_screen_slow(&g->scr, hz ? (uint64_t)(1e9 / hz) : 0, (uint64_t)(g->t * 1e6) + 1000000000ull), kmin, kmax;
+        if (slow + 1 != g->per) { g->per = slow + 1; hold_rescale(&g->s, g->per); }
+        hold_range(g->per, turbo, live30, cap40, &kmin, &kmax);
+        nvn_fstep_next(&g->s, shown / (slot * g->per), work / (slot * g->per), kmin, kmax, 0); g->hold = g->s.k * g->per; }
+}
+#define SPEED(g) ((g).game / (g).real)
 int main(void) {
     char b[160];
+    {   gal g = {0}; gal_run(&g, 5, 120, 15, 0, 0, 1);
+        check(g.hold == 3 && SPEED(g) > 0.999 && SPEED(g) < 1.001, "the 40 cap at 120 Hz: 3 slots, real speed");
+        gal_run(&g, 0.4, 60, 15, 0, 0, 1); check(g.hold == 3, "  the screen at 60 Hz for 0.4 s: nothing changes");
+        gal_run(&g, 0.1, 120, 15, 0, 0, 1); gal_run(&g, 0.4, 60, 15, 0, 0, 1); check(g.hold == 3, "  and again after a moment at 120: the half second starts again");
+        gal_run(&g, 0.3, 60, 15, 0, 0, 1); check(g.hold == 4, "  half a second at 60 Hz: 4 slots");
+        gal_run(&g, 20, 60, 15, 0, 0, 1); snprintf(b, sizeof b, "  an even 30 at real speed (%.3f), no 3 (%d)", SPEED(g), g.k3); check(SPEED(g) > 0.999 && SPEED(g) < 1.001 && !g.k3, b);
+        gal_run(&g, 5, 60, 45, 0, 0, 1); check(g.hold == 4, "  frames longer than that: still 4");
+        gal_run(&g, 0.4, 120, 15, 0, 0, 1); check(g.hold == 4, "  back at 120 Hz for 0.4 s: not yet"); gal_run(&g, 0.3, 120, 15, 0, 0, 1); check(g.hold == 3, "  half a second: 3 slots again");
+        gal_run(&g, 5, 120, 15, 0, 0, 1); check(SPEED(g) > 0.999 && SPEED(g) < 1.001, "  real speed");
+    }
+    {   gal g = {0}; gal_run(&g, 5, 0, 15, 0, 0, 1); check(g.hold == 3 && g.per == 1, "no vsync data: 3 slots, as before"); }
+    {   gal g = {0}; gal_run(&g, 5, 60, 15, 0, 1, 0); check(g.hold == 4, "live 30: 4 slots on a 60 Hz screen"); gal_run(&g, 5, 120, 15, 0, 1, 0); check(g.hold == 4 && !g.k3, "  and at 120 Hz"); }
+    for (int turbo = 0; turbo < 2; turbo++) {
+        gal g = {0}; gal_run(&g, 5, 120, 22, turbo, 0, 0); check(g.hold == 3, turbo ? "Turbo, 22 ms frames at 120 Hz: 3 slots" : "up to 60, 22 ms frames at 120 Hz: 3 slots");
+        gal_run(&g, 1, 60, 22, turbo, 0, 0); gal_run(&g, 30, 60, 22, turbo, 0, 0); snprintf(b, sizeof b, "  at 60 Hz: 4 slots, never 3 (%d), real speed (%.3f)", g.k3, SPEED(g));
+        check(g.hold == 4 && !g.k3 && SPEED(g) > 0.97 && SPEED(g) < 1.001, b);
+        gal_run(&g, 30, 60, 10, turbo, 0, 0); check(g.hold == 2, "  lighter frames there: 60 again"); gal_run(&g, 5, 120, 10, turbo, 0, 0); check(g.hold == 2 && !g.k3, "  and at 120 Hz: 60 kept");
+    }
     {   sim m = {0}; run(&m, 600, 0.5, 1, 3, 0);
         check(m.s.k == 1 && m.s.ups == 0 && m.s.paid == 0 && m.game == m.real, "steady 60: hold 1, step 1, game time = real time");
     }
