@@ -34,7 +34,7 @@
 
 One app runs both Sword and Shield. Each game has its own setup, saves, settings and mods, and its own home-screen shortcut.
 
-**Updating:** install the new APK over the old one. Your setup, saves and shaders are kept, including from PKShield and Galar Native 1.0 / 1.01. The app can also update itself: ☰ → About → Updates finds new full releases here and installs them after you confirm. To turn the check off, use **Look for updates when the app starts**.
+**Updating:** install the new APK over the old one. Your setup, saves and shaders are kept, including from PKShield and Galar Native 1.0 / 1.01. The app can also update itself: ☰ → System → About → Updates finds new full releases here and installs them after you confirm. To turn the check off, use **Look for updates when the app starts**.
 
 **Official builds** are signed with this key:
 `SHA-256: a5f49b44b6181758d82504f3beb0851c92093f454c792b49688728130673a070`
@@ -42,13 +42,13 @@ Any other build shows "Unofficial build". The in-app updater only installs build
 
 ## What's new in 1.2
 
-- **Choose how the game runs.** At the first start the app asks once: **Graphics** (full picture, 30 fps), **Performance** (60 fps, or 40 where the chip has less room, the 3D a little softer) or **Battery saver** (30 fps, cooler). Performance is offered on fast chips only. **Keep my settings** changes nothing. You can switch at any time in ☰ → Performance.
+- **Choose how the game runs** in ☰ → Performance: **Auto** (the app picks for your phone; the default), **Graphics** (full picture, 30 fps), **Performance** (60 fps, or 40 where the chip has less room, the 3D a little softer) or **Battery saver** (30 fps, cooler). Performance is offered on fast chips only.
 - **Test this phone** (☰ → Performance): runs each mode for a moment where you stand, measures frame rate, late frames, power and heat, and says which one your phone holds. It takes about a minute and a half.
 - **Play for…**: choose 1 to 4 hours, and the game saves power only when the battery would not last that long.
 - **Cooler and steadier:** less work for the processor and the graphics chip, 30 fps while nobody plays, and several causes of late frames fixed.
 - **Less stutter:** the game's graphics pipelines are prepared ahead, area by area, instead of when something first comes into view.
 - **Sharper below 100 %:** full-screen effects now read exactly the pixel they draw, so a lower 3D render scale loses less detail. FSR 1 works in the new renderer too.
-- **Smooth motion** (experimental, ☰ → Display): in-between pictures made by [ZeroFG](https://github.com/ZeroFGLabs/ZeroFG), so 30 fps moves like 60. Nothing to install. Input shows a little later. The Graphics mode turns it on where the phone is fast enough.
+- **Smooth motion** (experimental, ☰ → Performance): in-between pictures made by [ZeroFG](https://github.com/ZeroFGLabs/ZeroFG), so 30 fps moves like 60. Nothing to install. Input shows a little later. The Graphics mode turns it on where the phone is fast enough.
 - **Picture quality: Quality** (☰ → Performance): always the full 1080p, with full shadow and texture filtering.
 - **Crash fixes:** the memory failure behind the Dynamax and story crashes (#211) and the crash right after Eternatus (#411). The end credits finish. The loading screens at doors are now noticed and run at full speed (#379).
 - **Save backups while you play:** a copy every 20 minutes once the game has saved, on top of the one made at each start.
@@ -77,49 +77,49 @@ Each version's full notes are on the [releases page](https://github.com/simipoB/
 - **Handhelds** (AYN Odin / Thor, Retroid Pocket, AYANEO, Anbernic, Logitech G Cloud and similar) are detected, and their built-in controls are used from the start.
 - **Controller shortcuts:** − + ZR turns Turbo on or off, − + ZL starts Auto egg-walk, − + L hides the HUD, − + R rerolls a Max Raid Den.
 
-### The Quick page (☰)
+### The Game page (☰)
 
 | | |
 | --- | --- |
 | **Turbo** | Up to 60 fps at the game's normal speed, where the phone can hold it. |
 | **Auto egg-walk** | Get on the bike in an open spot and turn it on. You ride in circles until every egg in your party hatches. Press any button to stop. |
-| **Hide the HUD** | For screenshots. Shows nothing but the game world until you show the HUD again. |
+| **Hide the HUD** | For screenshots. Shows nothing but the game world until you turn it off again. |
 | **Reroll den** | At a Max Raid Den: choose Invite Others (with Local play on Solo), then Reroll den. The game moves on one day and the den gets a new Pokémon. |
-| **Take a screenshot** | Saves the game's picture, without the touch controls, to `Pictures/Galar Native`. |
+| **Screenshot** | Saves the game's picture, without the touch controls, to `Pictures/Galar Native`. |
 | **Save backups** | A copy of your save from each of the last 8 play sessions. |
 
 ## Settings (☰)
 
-Settings marked "next start" are applied the next time the game starts. ☰ → System → **Restart the game** does that for you.
+Settings marked "next start" are applied the next time the game starts. ☰ → Game → **Restart the game** does that for you. With a controller, move with the D-pad or the stick, press A to choose, L and R to change page and B to go back.
 
 | Page | Setting | Choices |
 | --- | --- | --- |
+| Game | | Back to the game, screenshot, save backups, button remapping, performance overlay, Turbo, photo mode, Hide the HUD, Auto egg-walk, the game clock (den skip), Restart, Quit |
+| Performance | How the game runs | Auto, Graphics, Performance, Battery saver, or Custom (your own mix of the settings below); **Test this phone** measures them |
+| | Frame rate | Auto (40 fps on 120 Hz screens, else 30), 30, 40, 60 (up to 60, falling to 40 or 30 when needed) |
+| | Smooth motion | Off, On (experimental: in-between pictures, so 30 fps moves like 60; input shows a little later) |
+| | When nobody plays | 30 fps after 2 minutes without input, No change |
+| | Picture quality | Balanced, Quality (always full 1080p; next start) |
+| | 3D render scale | Auto, or 35–100 %. Text and menus stay sharp |
+| | Resolution | 720p, 1080p, 1440p (next start) |
+| | Shadows | Auto, Normal, Low, Lowest (next start) |
+| | Draw distance | 50–200 % for grass and field details (next start) |
+| | Play for | Off, 1 to 4 hours |
+| | Power | Balanced, Battery saver |
+| Performance → Advanced | Graphics | Auto, High, Low, Adaptive, Lowest |
+| | Mode | Auto, Quality (full effects), Performance (3D at 720p, cooler) |
+| | Effects shading | Auto, Lighter, Full |
+| | Textures | Auto, Full, Half |
+| |  | Texture format, calibration, frame captures and tests for bug reports |
 | Display | Picture | 16:9, Fill, 20:9 (for widescreen mods), Widescreen (the camera made as wide as your screen; the HUD is stretched) |
+| | Colour | Natural, Vibrant, Cinematic |
 | | Upscaling | Auto, Sharp, SGSR, FSR 1, Smooth |
 | | Edge smoothing | Off, Light, Strong |
 | | Steady picture | Off, On (spots that flicker every frame are held steady) |
-| | Colour | Natural, Vibrant, Cinematic |
-| | Smooth motion | Off, On (experimental: in-between pictures, so 30 fps moves like 60; input shows a little later) |
-| | Performance overlay | Off, On (fps, temperature, GPU, memory, battery) |
-| Performance | How the game runs | Graphics, Performance, Battery saver, or Custom (your own mix of the settings below); **Test this phone** measures them |
-| | Graphics | Auto, High, Low, Adaptive, Lowest |
-| | Picture quality | Balanced, Quality (always full 1080p; next start) |
-| | Effects shading | Auto, Lighter, Full |
-| | Mode | Auto, Quality (full effects), Performance (3D at 720p, cooler) |
-| | Resolution | 720p, 1080p, 1440p (next start) |
-| | 3D render scale | Auto, or 35–100 %. Text and menus stay sharp |
-| | Frame rate | Auto (40 fps on 120 Hz screens, else 30), 30, 40, 60 (up to 60, falling to 40 or 30 when needed) |
-| | Shadows | Auto, Normal, Low, Lowest (next start) |
-| | Draw distance | 50–200 % for grass and field details (next start) |
-| | Power | Balanced, Battery saver |
-| | When nobody plays | 30 fps after 2 minutes without input, No change |
-| | Play for | Off, 1 to 4 hours |
-| | Textures | Auto, Full, Half |
 | Controls | | Button layout, remapping, rumble, camera sensitivity, invert camera, vibration strength, fixed or floating sticks, L3 / R3, vibrate on press, touch control size, opacity and position |
 | Mods, Cheats, Saves | | See [Mods and cheats](#mods-and-cheats) and [Saves and players](#saves-and-players) |
 | Online | Local play | Off, Solo, On, and online play in rooms on a room server (see [Local play](#local-play)) |
-| System | | Game clock (den skip), skip the opening, Continue at once, graphics driver, language, pause or keep playing in the background, Quit, Restart |
-| About | | Version, official / unofficial build, Updates |
+| System | | Language, pause or keep playing in the background, skip the opening, Continue at once, graphics driver, debug report, About (version, official / unofficial build, Updates) |
 
 **Auto** rates your phone's CPU, GPU and memory and picks settings to match. While you play, it keeps the frame rate steady and the phone cool. The menu shows what Auto picked. Your own choices always take priority.
 
@@ -161,7 +161,7 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 - **Players:** sharing the phone? Add a player for each person on the setup screen, under **Save data** (with two games: **Set up or manage a game**; with one: hold the app icon → **Settings**). Each player gets their own save in both games. Your existing save stays as Player 1, and the app shows who is playing before the game starts.
 - **Start over** begins a new game for the current player and keeps the old save as a backup. **Restore the previous save** brings it back.
 - **Export / import** your save as a `.zip` from the setup screen. You don't need Android/data access or a reinstall.
-- **Save backups** (☰ → Quick) keeps a copy from each of the last 8 sessions. Put one back and the game uses it from the next start, and your current save is kept as a backup too.
+- **Save backups** (☰ → Game) keeps a copy from each of the last 8 sessions. Put one back and the game uses it from the next start, and your current save is kept as a backup too.
 
 ## Compatibility
 
@@ -180,7 +180,7 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 - Smooth motion is experimental: fast movement can show faint double edges.
 - Dynamax crash on some phones (#211): 1.2 fixes the memory failure behind it, but we could not confirm it on an affected phone.
 - Occasional short hitches during play.
-- If the new renderer misbehaves on your phone, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonshield/files` (for Sword, in its `0100ABF008968000` folder there) instead. Please also report the problem.
+- If the new renderer misbehaves on your phone, the older engine is still included: ☰ → Performance → Advanced → **Graphics engine** → **Older**, then restart the game. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonshield/files` (for Sword, in its `0100ABF008968000` folder there) instead. Please also report the problem.
 
 ## Reporting a problem
 
@@ -191,7 +191,7 @@ The issue page is closed, so ask for help elsewhere, for example in a community 
 - `Documents/Galar Native/Logs/PokemonSword-log.txt` or `…/PokemonShield-log.txt`
 - After a crash, attach `…-log-previous.txt` (the run before). If the Documents folder can't be written, logs go to `Download/`.
 - **Easiest:** ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonShield-debug-report.zip` or `PokemonSword-…`) and shows where it saved it. No game files or saves are included.
-- For a picture problem, ☰ → System → **Capture a frame** saves the next frame as pictures and notes in `Download/` (a ZIP ending in `frame-capture.zip`). For a slow scene, **Record the frame's passes** saves a file ending in `framegraph.txt` there. Share either one with the debug report.
+- For a picture problem, ☰ → Performance → Advanced → **Capture a frame** saves the next frame as pictures and notes in `Download/` (a ZIP ending in `frame-capture.zip`). For a slow scene, **Record the frame's passes** saves a file ending in `framegraph.txt` there. Share either one with the debug report.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
