@@ -369,7 +369,9 @@ static float g_user_cap = -1;   // the player's 3D render scale (the slider or t
 // The budget tier (graphics_auto): the cap Graphics Low / Lowest set at start when the app picked that level for the phone and nobody set a cap of their own (0: none).
 //   The guard then steps the scale under it, down to 35 %. A cap set in the menu ends it; Auto there brings it back (g_lvl_gen: the guard starts its ladder again)
 static float g_lvl_cap, g_lvl_cap0; static _Atomic int g_lvl_gen;
-static float display_cap(float c) { return display_mode() == 2 && display_galar() && c > 0.667f ? 0.667f : c; }
+// Graphics -> Resolution 720p (DM_GALAR_RES=720) is the same step: the 3D at 720 lines, every target at the game's own 1080p sizes (loader.c galar_res_patch says why, #473)
+static int display_720(void) { const char *r = getenv("DM_GALAR_RES"); return display_galar() && r && atoi(r) == 720; }
+static float display_cap(float c) { return ((display_mode() == 2 && display_galar()) || display_720()) && c > 0.667f ? 0.667f : c; }
 static int g_fps_guard;   // (the fps guard's target: defined below with fps_guard_init; changed here when the frame rate is)
 // the cheats the engine loaded (cheats.c dm_cheats_info), as bytes: names in a player's file need not be valid UTF-8, which NewStringUTF would abort on
 JNIEXPORT jbyteArray JNICALL Java_com_nxnative_GameMenu_nativeCheatInfo(JNIEnv *env, jclass c) {
@@ -422,7 +424,7 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         if (display_galar()) {   // (TV mode always; Performance: the 3D render scale at the 720p step, under the player's own)
             extern void dm_res_cap_set(float) __attribute__((weak)); extern int dm_res_scale_ready(void);
             float u = g_user_cap > 0 ? g_user_cap : 1.0f, c = display_cap(u);
-            if (m == 2) { char b[16]; snprintf(b, sizeof b, "%.3f", c); setenv("DM_RES_CAP", b, 1); }
+            if (display_cap(1.0f) < 1.0f) { char b[16]; snprintf(b, sizeof b, "%.3f", c); setenv("DM_RES_CAP", b, 1); }
             else if ((g_user_cap > 0 && g_user_cap < 1.0f) || g_pic_quality) { char b[16]; snprintf(b, sizeof b, "%.2f", u); setenv("DM_RES_CAP", b, 1); } else unsetenv("DM_RES_CAP");   // (Picture: Quality: its 100 % stays held)
             if (&dm_res_cap_set && dm_res_scale_ready()) dm_res_cap_set(c); else now = 0;
             fprintf(stderr, "mode: %s: 3D render scale %.0f %% (TV mode kept), set while playing\n", m == 2 ? "performance" : m == 1 ? "quality" : "auto", c * 100);
@@ -941,7 +943,7 @@ static void quality_tier(void) {
     g_qt_tier = tier;
     int game = DM_PORT_ARCEUS ? QT_ARCEUS : DM_PORT_PALDEA ? QT_PALDEA : QT_GALAR;
     const char *la = getenv("DM_LITE_AUTO"); int lite = la && !strcmp(la, "1");
-    struct qt_set q[24]; int n = qt_settings(game, tier, p && !strcmp(p->name, "sd8"), q); n += qt_engine_settings(tier, q + n); char set[640] = "", kept[640] = ""; size_t a = 0, b = 0;
+    struct qt_set q[24]; int n = qt_settings(game, tier, p && !strcmp(p->name, "sd8"), q); n += qt_engine_settings(tier, qt_xclipse(model), q + n); char set[640] = "", kept[640] = ""; size_t a = 0, b = 0;
     // the native renderer's automatic resolution, unless the player fixed one (DM_NR_RES_SCALE in env.txt, DM_RES_FIXED=1, or a percentage on the 3D render
     //   scale slider, DM_RES_CAP: held exactly). From 12-06 to 12-12 the slider was only auto's ceiling, and players found it did nothing (a phone with room
     //   already ran at 100 %, so lowering it was the only change it could make, and that only at the next drop). Its Auto position keeps the automatic scale;
@@ -2223,7 +2225,7 @@ static void host_start(void) {
       else if (g && !strcmp(g, "low") && galar) setenv("DM_RES_CAP", "0.55", 0);
       if (!own && galar && g && (!strcmp(g, "low") || !strcmp(g, "lowest"))) g_lvl_cap = g_lvl_cap0 = (float)atof(getenv("DM_RES_CAP"));   // (the budget tier: graphics_auto)
       { const char *rc = getenv("DM_RES_CAP"); float u = rc ? (float)atof(rc) : 1.0f; if (!(u >= 0.35f && u <= 1.0f)) u = 1.0f; g_user_cap = u;   // (Performance on Sword / Shield: the 720p step at most)
-        if (display_cap(u) < u) { char b[16]; snprintf(b, sizeof b, "%.3f", display_cap(u)); setenv("DM_RES_CAP", b, 1); fprintf(stderr, "mode: performance: 3D render scale %.0f %% (TV mode kept)\n", display_cap(u) * 100); } } }
+        if (display_cap(u) < u) { char b[16]; snprintf(b, sizeof b, "%.3f", display_cap(u)); setenv("DM_RES_CAP", b, 1); fprintf(stderr, "%s: 3D render scale %.0f %% (TV mode kept)\n", display_mode() == 2 ? "mode: performance" : "resolution 720p", display_cap(u) * 100); } } }
 #if defined(DM_GAME_ANDROID_OPMODE) && DM_GAME_ANDROID_OPMODE >= 0
     { char m[4]; snprintf(m, sizeof m, "%d", DM_GAME_ANDROID_OPMODE); setenv("DM_OPMODE", m, 0); }
 #if DM_GAME_PROGRAM_ID == 0x01001F5010DFA000ull   // Legends: Arceus: 60 fps only when chosen (Auto is 30); at 60 a frame every refresh (its present interval 2

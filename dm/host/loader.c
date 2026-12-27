@@ -712,13 +712,16 @@ static int wide_render_patch(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: true aspect ratio for %s: the game renders %ux1080 in TV mode, %ux720 handheld (screen %.4f), instead of 16:9 stretched", m->name, WIDE_SITES[si].game, w1080, w720, ratio);
     return 4;
 }
-// Resolution (DM_GALAR_RES, Graphics → Resolution: 720 / 1080 the game's own / 1440) for Pokémon Sword and Shield 1.3.2: the TV-mode window size the graphics
+// Resolution (DM_GALAR_RES, Graphics → Resolution: 1440; 1080 is the game's own) for Pokémon Sword and Shield 1.3.2: the TV-mode window size the graphics
 //   config's constructor packs into one register, MOVZ X9, #1920 then MOVK X9, #1080, LSL #32 (main+0x5e860c / +0x5e8610, and the inlined copy at +0x5e871c / +0x5e8728;
 //   the same words in both games). Handheld mode keeps its own 1280x720. Checked word by word; with it the true aspect ratio (wide_render_patch) is left out (same words).
-//   1440p's render targets are 78 % larger: not yet run on a phone
+//   Only the window follows it: the scene's targets take their sizes from pairs of their own (1920x1080 TV, 1280x720 handheld) at +0x635afc, +0x68f2c0, +0xc69044,
+//   +0xf65ef8, +0xf67a04 and +0x1590990, which stay. A 720p window over the 1080p scene left battle effects drawn wrong in the picture's lower left two thirds (the
+//   darkening of Drum Beating, #473), so 720 is no longer done here: android_main.c display_cap draws the 3D at 720 lines instead. 1440p has the same mismatch, the
+//   other way round: not yet run on a phone
 static int galar_res_patch(module_t *m, int64_t p0, int64_t p1) {
-    const char *e = getenv("DM_GALAR_RES"); int res = e ? atoi(e) : 0; if (res != 720 && res != 1440) return 0;
-    uint32_t W = res == 1440 ? 2560 : 1280, H = res == 1440 ? 1440 : 720;
+    const char *e = getenv("DM_GALAR_RES"); int res = e ? atoi(e) : 0; if (res != 1440) return 0;
+    uint32_t W = 2560, H = 1440;
     static const struct { uint64_t off; uint32_t orig; int h; } S[] = { { 0x5e860c, 0xd280f009u, 0 }, { 0x5e8610, 0xf2c08709u, 1 }, { 0x5e871c, 0xd280f009u, 0 }, { 0x5e8728, 0xf2c08709u, 1 } };
     for (unsigned i = 0; i < 4; i++) { uint32_t w; memcpy(&w, m->base + S[i].off, 4);
         if (S[i].off + 4 > m->text_end || w != S[i].orig || overlaps_rewrite(m, S[i].off, 4, p0, p1)) { LOG("[RED] %s: resolution %dp not applied (the graphics config code differs at +%#llx)", m->name, res, (unsigned long long)S[i].off); return 0; } }

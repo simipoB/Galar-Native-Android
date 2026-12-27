@@ -760,7 +760,7 @@ public final class GameMenu {
             note(a, GameSettings.arceus(a) || GameSettings.paldea(a) ? t(a, "Left: Auto, the game's own resolution. Lower: cooler and faster, the 3D softer; text and menus stay sharp.")
                                            : t(a, "Left: Auto, what the Graphics setting gives, lowered by itself when the phone is hot. Lower: cooler and faster, the 3D softer; text and menus stay sharp."));
         }
-        // Sword / Shield: the TV-mode window size (loader.c galar_res_patch), from the next start
+        // Sword / Shield, from the next start: 720p caps the 3D render scale (android_main.c display_cap), 1440p makes the TV-mode window larger (loader.c galar_res_patch)
         if (galarMode) choice(a, "DM_GALAR_RES", t(a, "Resolution"), new String[][] {
             { "720", "720p", t(a, "720p: lightest, for phones that cannot hold 30 (from the next start)") },
             { "", "1080p", t(a, "1080p, as the game is made") },

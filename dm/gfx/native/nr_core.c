@@ -361,6 +361,8 @@ static void bc_layer_setup(void) {
     const char *e = getenv("DM_NR_BC_GPU"), *ve = getenv("DM_VK_BC_GPU");
     if (N.has_bc || (e && !strcmp(e, "0"))) return;
     if (ve && *ve && !atoi(ve)) { NLOG("BC layer: off (DM_VK_BC_GPU=0%s): BC textures converted on the CPU", getenv("DM_SAFE_START_LEVEL") ? ", a safe start" : ""); return; }   // (the older engine's switch: safe_start.h level 3)
+    // Never set up on Samsung's Xclipse (nor PowerVR) unless asked for: setting it up hung or crashed that driver at the start (vk_quirks.h Q_BC_GPU_OFF)
+    if (nr_q(Q_BC_GPU_OFF) && !(e && !strcmp(e, "1")) && !(ve && atoi(ve) > 0)) { NLOG("BC layer: off on this driver: BC textures converted on the CPU (DM_NR_BC_GPU=1 turns it on)"); return; }
     if (N.props.apiVersion < VK_API_VERSION_1_1) { NLOG("BC layer: not on Vulkan 1.0: BC textures converted on the CPU"); return; }
     // Arm's own Mali driver: on the CPU unless DM_NR_BC_GPU=1 (vk_quirks.h Q_BC_GPU_OFF: the layer's transcode ran at 0.3-0.6 MB/s on a Mali-G720 r44p1, and the frame
     //   converting the textures left to their first draw hung the GPU: device lost, a black screen after Scarlet's title)
