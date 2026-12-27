@@ -61,4 +61,4 @@ In these reports, Arm's own Mali graphics driver either closed the game a few fr
 
 ## Your device isn't listed?
 
-The issue page is closed. If it doesn't play and you ask for help, for example in a community thread about Galar Native, give your phone's name, its chip and GPU and the app version, and make a debug report (☰ → System → **Make a debug report**: a ZIP in `Download/`). The logs are also in `Documents/Galar Native/Logs/`: after a crash, `PokemonShield-log-previous.txt` (or `PokemonSword-…`) is the run that crashed.
+If it doesn't play, [open an issue](https://github.com/simipoB/Galar-Native-Android/issues): give your phone's name, its chip and GPU and the app version, and make a debug report (☰ → System → **Make a debug report**: a ZIP in `Download/`). The logs are also in `Documents/Galar Native/Logs/`: after a crash, `PokemonShield-log-previous.txt` (or `PokemonSword-…`) is the run that crashed.
