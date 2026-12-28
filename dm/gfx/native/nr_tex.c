@@ -349,7 +349,7 @@ void nr_tex_pool_gone(const void *base, uint64_t size) {
         while (gone) { nr_img *x = gone; gone = x->next; free(x); } }
     pthread_mutex_unlock(&g_tmu);
     static uint64_t tot; tot += freed;
-    if (n || kept) NLOG("textures: a pool of %.1f MB went: %d images freed (%.1f MB), %llu kept (targets); %.1f MB of images live, %.1f MB freed so far",
+    static unsigned nlog; if ((n || kept) && (nlog++ < 8 || !(nlog & 255))) NLOG("textures: a pool of %.1f MB went: %d images freed (%.1f MB), %llu kept (targets); %.1f MB of images live, %.1f MB freed so far",
                         size / 1048576.0, n, freed / 1048576.0, (unsigned long long)kept, atomic_load(&g_img_bytes) / 1048576.0, tot / 1048576.0);
 }
 void nr_img_each(void (*fn)(nr_img *x, void *u), void *u) { for (int h = 0; h < IMG_HASH; h++) for (nr_img *x = g_imgs[h]; x; x = x->next) fn(x, u); }
@@ -999,9 +999,12 @@ VkBufferView nr_tex_bview(int tid, int sclass) {
 // Objects the GPU may still use (images, views, framebuffers of frames in flight, and the present's blit) are destroyed 8 frames later
 typedef struct { int kind; uint64_t h, h2; uint64_t at; } grave_t;   // kind 0 image + memory, 1 view, 2 framebuffer
 static grave_t *g_grave; static int g_ngrave, g_cgrave; static uint64_t g_res_frames;
+static pthread_mutex_t g_gvmu = PTHREAD_MUTEX_INITIALIZER;   // (a pool freed on a loading thread adds here while the drawing thread's frame end empties it: no lock before 12-27)
 void nr_grave_add(int kind, uint64_t h, uint64_t h2) {
+    pthread_mutex_lock(&g_gvmu);
     if (g_ngrave == g_cgrave) { g_cgrave = g_cgrave ? 2 * g_cgrave : 256; g_grave = realloc(g_grave, g_cgrave * sizeof *g_grave); }
     g_grave[g_ngrave++] = (grave_t){ kind, h, h2, g_res_frames };
+    pthread_mutex_unlock(&g_gvmu);
 }
 // View quarantine (vk_quirks.h Q_VIEW_QUARANTINE: Arm's own driver with dynamic rendering, 2048), as the older engine (nvn_vk.c q_put): vkCmdBeginRendering keeps
 //   state per image-view handle value, and a value the driver hands out again after vkDestroyImageView hits that stale entry - the pass can leave its attachment
@@ -1024,6 +1027,7 @@ static void q_put(int img, uint64_t h) {
     if (!(++g_vq_total & 1023)) NLOG("image views: %llu destroyed views and images through the quarantine, %zu held", (unsigned long long)g_vq_total, g_vqcount);
 }
 static void grave_tick(void) {
+    pthread_mutex_lock(&g_gvmu); g_res_frames++;
     int k = 0, qon = g_ngrave ? quarantine_on() : 0; VkImage imgs[256]; int nimg = 0;
     for (int i = 0; i < g_ngrave; i++) { grave_t *e = &g_grave[i];
         if (g_res_frames - e->at < 8 || (qon && e->kind == 0 && nimg == 256)) { g_grave[k++] = *e; continue; }   // (an image past 256 this tick: the next takes it, after its views)
@@ -1034,6 +1038,7 @@ static void grave_tick(void) {
         else nrv.vkDestroyFramebuffer(N.dev, (VkFramebuffer)(uintptr_t)e->h, NULL); }
     for (int i = 0; i < nimg; i++) q_put(1, (uint64_t)(uintptr_t)imgs[i]);   // (after every view of this tick: a view never outlives its image's handle)
     g_ngrave = k;
+    pthread_mutex_unlock(&g_gvmu);
 }
 void nr_rp_drop_view_fbs(void);   // nr_rp.c: framebuffers holding views, to the graveyard (views are about to change)
 static void img_first_rec(nr_img *x, VkCommandBuffer cb) {   // a helper-made image's first layout (GENERAL) and clear, as img_make_ex records them
@@ -1138,19 +1143,20 @@ static void res_request(float f) {   // (a new scale wanted: made ahead, swapped
     pthread_detach(t);
 }
 // The automatic scale: the GPU's time per frame (nr_core.c) against the frame's budget (DM_FPS_TARGET: 30 or 60, DM_NR_RES_BUDGET=<ms> overrides), judged every
-// 2 s of frames: above 90 % of the budget a step down; below 60 % (and below 80 % once the step up's extra pixels are counted) for 6 s a step up. Steps of 10 %
+// 2 s of frames: above 90 % of the budget a step down; below 60 % (and below 80 % once the step up's extra pixels are counted), or as quick as the clocks were asked to
+//   be, for 6 s a step up. Steps of 10 %
 // The first step down is the shadow maps drawn every other frame (gr_exec.c shadow_skip: Sword / Shield's 1024 x 1024 map was 4.2 ms of a 25 ms frame on a hot
 // S25+, 12-06), before any pixels go; on the way up, the last step is the shadows every frame again. Only with DM_NR_SHADOW_HALF=auto (=1: always, a test):
 //   off by default since 12-13. Sword / Shield fit their shadow cascades to the camera, so a skipped frame lit the scene with the frame before's map under this
 //   frame's matrices: shadow edges and self-shadowing jumped every other frame while moving (Galar #456 #461 Mali-G715, #465 Mali-G57 at 11 fps, #466
 //   Adreno 619: 'flickers, sometimes stronger, sometimes none', as the step came and went with the GPU's load). The scale steps the resolution instead
-static const float RES_STEPS[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.33f, 0.25f };
+#include "nr_res_judge.h"   // (the rule itself)
+static res_judge g_rj; static float res_top(void);
 static int shadow_half_mode(void) { static int m = -2; if (m == -2) { const char *e = getenv("DM_NR_SHADOW_HALF"); m = e && !strcmp(e, "auto") ? -1 : e && *e && atoi(e) ? 1 : 0; } return m; }
 int nr_shadow_half(void) { int m = shadow_half_mode(); return m >= 0 ? m : g_shadow_half; }   // (gr_exec.c: the shadow maps every other frame now)
 double nr_gpu_last_ms(void);
-int nr_res_limited(void) { return __atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) && (g_shadow_half || (g_res_cur > 0 && g_res_cur < (res_host() > 0 ? res_host() : 1.0f) - 0.04f)); }   // (the automatic scale gave picture away for speed: android_main.c pace_frame keeps the clocks up)
-// The phone's heat narrows the budget (android_main.c heat_now, every 5 s: Android's headroom, 1.0 = throttling): a phone at 60-90 % of the budget never stepped
-//   down, and warmed into its clock caps over a long session. 1.0 = the whole budget
+int nr_res_limited(void) { return __atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) && (g_shadow_half || (g_res_cur > 0 && g_res_cur < res_top() - 0.04f)); }   // (the automatic scale gave picture away for speed: android_main.c pace_frame keeps the clocks up; what the heat took is no lack of time, the clocks may stay low)
+// The phone's heat (android_main.c heat_now, every 5 s: Android's headroom): 1.0 = none, 0.7 or 0.6 = moderate. It takes the scale to 90 or 80 %, no lower (nr_res_judge.h)
 static _Atomic float g_res_heat = 1.0f;
 void nr_res_heat(float f) { if (f > 0.5f && f <= 1.0f) atomic_store(&g_res_heat, f); }
 // The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
@@ -1165,8 +1171,12 @@ float nr_res_floor(void) {
         if (mali_min > g_res_min + 0.001f) NLOG("resolution scale: automatic stops at %d %% on Mali, not %d %% (the GPU was lost under 70 %% on a G610; DM_NR_RES_MALI_MIN)", (int)(mali_min * 100 + 0.5f), (int)(g_res_min * 100 + 0.5f)); }
     return g_res_min > mali_min ? g_res_min : mali_min;
 }
+float nr_res_floor(void) { if (g_res_cur < 0) res_init(); float m = mali_floor(); return g_res_min > m ? g_res_min : m; }
+static float set_top(void) { float hs = res_host(), top; if (!(hs > 0)) return 1; top = (float)(int)(hs * 20 + 0.5f) / 20; if (top > 0.99f) top = 1; if (top < 0.25f) top = 0.25f; if (top < mali_floor()) top = mali_floor(); return top; }   // the settings' scale
+static float res_top(void) { return rj_top(&g_rj, set_top(), nr_res_floor()); }   // and the heat's
+extern double dm_clock_target_ms(void) __attribute__((weak));   // (android_main.c: the time the clocks are set for; 0: nobody asks)
 void nr_res_frame(void) {
-    g_res_frames++; grave_tick();
+    grave_tick(); nr_pool_late_frame();
     if (g_nr_sub || !N.dev) return;
     if (atomic_exchange(&g_half_want, 0)) {   // (targets newly marked half: made so now, at half of the current scale)
         float f = g_res_cur < 0 ? 1 : g_res_cur; VkCommandBuffer cb = nr_once_begin(); int n = 0;
@@ -1175,41 +1185,33 @@ void nr_res_frame(void) {
         NLOG("resolution scale: %d target%s kept at half the 3D targets' scale (DM_GR_HALF)", n, n == 1 ? "" : "s"); }
     if (atomic_load(&g_rp.state) == 2) { res_apply_with(g_rp.f, 1); return; }   // (the helper's images ready: swapped in now)
     float hs = res_host();
-    if (hs > 0) { float want = (float)(int)(hs * 20 + 0.5f) / 20; if (want > 0.99f) want = 1; if (want < 0.25f) want = 0.25f;   // (the settings' scale: the ceiling under auto)
+    if (hs > 0) { float want = set_top();   // (the settings' scale: the ceiling under auto)
         if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) ? want != g_res_cur : g_res_cur > want + 0.001f) { res_request(want); return; } }
     if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED)) return;
-    static double sum; static int n, up_ok, cool; static double budget0 = -1;
+    static double sum; static int n; static double budget0 = -1;
     if (budget0 < 0) { double budget; const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"); const char *cp = getenv("DM_FPS_CAP"); budget = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); if (budget < 4) budget = 33.3; budget0 = budget; }
     double g = nr_gpu_last_ms(); if (g > 0 && g < 1000) { sum += g; n++; }
     if (n < 60) return;
     double avg = sum / n; sum = 0; n = 0;
     extern _Atomic uint64_t g_nr_shown_total, g_nr_uneven_total; static uint64_t sh0, un0;   // (read every check, also while cooling: each check judges its own frames)
     uint64_t sh = atomic_load(&g_nr_shown_total), un = atomic_load(&g_nr_uneven_total), dsh = sh - sh0, dun = un - un0; sh0 = sh; un0 = un;
-    if (cool > 0) { cool--; return; }
     // the frame rate aimed at now (nvn_frame.c dm_fps_goal: Sword / Shield's Turbo, 40 cap, 60 or live 30, which the menu changes while playing); DM_NR_RES_BUDGET wins
     extern int dm_fps_goal(void) __attribute__((weak)); int goal = &dm_fps_goal && !getenv("DM_NR_RES_BUDGET") ? dm_fps_goal() : 0;
     { static int goal_was; if (goal && goal != goal_was) { if (goal_was) NLOG("resolution scale: aiming at %d fps now (%.1f ms of GPU a frame)", goal, 1000.0 / goal); goal_was = goal; } }
-    double budget = (goal ? 1000.0 / goal : budget0) * atomic_load(&g_res_heat);
+    double budget = goal ? 1000.0 / goal : budget0;
     // Frames shown unevenly (nr_api.c: display timing, more than half a refresh off) while the GPU takes over 70 % of the budget count as over it: a frame
     //   handed over on time whose GPU work needs 26 ms of 33 lands a refresh late whenever the submission starts a little later (Shield's Hammerlocke-like town on
     //   the S25+, 12-08: 300 frames handed over, 0 late, 74-155 shown unevenly a 10 s, GPU 25-26 ms with its clock held at 51 %; at 90 % of the budget nothing
     //   ever stepped). The scale that was uneven is not gone back to for 2 minutes. DM_NR_RES_EVEN=0: the GPU's time alone, as before
-    static int even_on = -1; static float even_cap; static int even_hold;
+    static int even_on = -1;
     if (even_on < 0) { const char *e = getenv("DM_NR_RES_EVEN"); even_on = !(e && !strcmp(e, "0")); }
     int uneven = even_on && dsh >= 30 && dun * 20 > dsh && avg > 0.7 * budget;   // (over 5 % of the frames shown)
-    if (even_hold > 0 && --even_hold == 0) even_cap = 0;
-    if (uneven) { even_cap = g_res_cur; even_hold = 60;   // (60 checks of 2 s)
-        static int said; if (said++ < 20) NLOG("resolution scale: %llu of %llu frames shown unevenly with the GPU at %.1f ms of %.1f: lighter", (unsigned long long)dun, (unsigned long long)dsh, avg, budget); }
-    int k = 0; while (k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) && RES_STEPS[k] > g_res_cur + 0.001f) k++;
-    float down = k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) ? RES_STEPS[k + 1] : g_res_cur, up = k > 0 ? RES_STEPS[k - 1] : 1.0f;
-    if ((avg > 0.9 * budget || uneven) && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; up_ok = 0; cool = 1; return; }
-    float lo = nr_res_floor();
-    if ((avg > 0.9 * budget || uneven) && down >= lo - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
-    double r = (double)up * up / ((double)g_res_cur * g_res_cur);   // (the pixels a step up adds; the GPU's time grows less than that, so this errs on staying)
-    if (hs > 0 && up > hs + 0.001f) up = g_res_cur;   // (not above the settings' scale)
-    if (even_cap > 0 && up >= even_cap - 0.001f) up = g_res_cur;   // (not back to the scale that was uneven, for 2 minutes)
-    if (uneven) { up_ok = 0; return; }
-    if (avg < 0.6 * budget && avg * r < 0.8 * budget && up > g_res_cur) { if (++up_ok >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: higher", avg, budget); res_request(up); up_ok = 0; cool = 2; } }
-    else if (up <= g_res_cur && g_shadow_half && avg < 0.6 * budget && avg * 1.2 < 0.8 * budget) { if (++up_ok >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every frame again", avg, budget); g_shadow_half = 0; up_ok = 0; cool = 2; } }   // (the map's share counted as 20 %)
-    else up_ok = 0;
+    rj_in in = { .avg = avg, .whole = budget, .target = dm_clock_target_ms ? dm_clock_target_ms() : 0, .cur = g_res_cur, .top = set_top(), .floor = nr_res_floor(), .heat = atomic_load(&g_res_heat), .uneven = uneven };
+    res_judge was = g_rj; int why; float want = rj_step(&g_rj, &in, &why);
+    if ((why == RJ_SLOW || why == RJ_UNEVEN) && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; g_rj = was; g_rj.cool = 1; g_rj.up_ok = 0; return; }
+    if (why != RJ_STAY) { static const char *const W[] = { "", "too slow: lower", "shown unevenly: lower", "the phone is warm: lower", "room: higher", "as quick as the clocks were asked to be: higher" }; static int said;
+        if (said++ < 200) NLOG("resolution scale: GPU %.1f ms of %.1f, the clocks aim at %.1f, heat leaves %.0f %%: %s, %.0f -> %.0f %%", avg, budget, in.target, in.heat * 100, W[why], g_res_cur * 100, want * 100);
+        res_request(want); return; }
+    static int light; light = g_shadow_half && shadow_half_mode() < 0 && g_res_cur >= res_top() - 0.001f && avg < 0.6 * budget ? light + 1 : 0;   // (the shadow maps' share counted as 20 %)
+    if (light >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every frame again", avg, budget); g_shadow_half = 0; light = 0; g_rj.cool = 2; }
 }

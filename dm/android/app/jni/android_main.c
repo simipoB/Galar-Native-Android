@@ -2408,6 +2408,8 @@ static int64_t hint_target(uint64_t period_ns) {
     int ab = dm_ab("hint"); int p = ab < 0 ? (power_saver() ? 100 : pct) : ab ? 75 : 100;   // (battery saver: the whole frame, so the clocks stay as low as the frame allows)
     return (int64_t)period_ns * p / 100;
 }
+// what the clocks aim at now, ms (nr_tex.c: a GPU time near it says nothing about the picture); 0: no session, nobody asks
+double dm_clock_target_ms(void) { return __atomic_load_n(&g_hint, __ATOMIC_RELAXED) ? __atomic_load_n(&g_hint_target, __ATOMIC_RELAXED) / 1e6 : 0; }
 static void *(*p_hint_mgr)(void); static void *(*p_hint_create)(void *, const int32_t *, size_t, int64_t);
 static int (*p_hint_target)(void *, int64_t); static int (*p_hint_report)(void *, int64_t);
 // Nobody playing (power_pace.h pp_idle): 30 fps after 2 minutes without a button, stick or touch, the rate before it at the first input. DM_IDLE_FPS=0: off (live)
