@@ -1502,6 +1502,7 @@ static void zone_file(const char *path) {
     __atomic_store_n(&g_zone_indoor, in, __ATOMIC_RELAXED);
     if (ch) LOG("[photo] area z_%s: %s", n, in ? "indoors (the free camera flies slower)" : "outdoors");
 }
+#include "crowd_zone.h"
 void dm_fps_scene_file(const char *path) {   // hle_fs.c h_fs_OpenFile
     zone_file(path);
     if (!path || !g_fp.on) return;
@@ -1509,6 +1510,9 @@ void dm_fps_scene_file(const char *path) {   // hle_fs.c h_fs_OpenFile
     if (!crowd && !zone) return;
     static int c30 = -1; if (c30 < 0) { const char *e = getenv("DM_CROWD_30"); c30 = !(e && !strcmp(e, "0")); }
     if (crowd && c30 && !__atomic_exchange_n(&g_fp_native, 1, __ATOMIC_RELAXED)) LOG("frame rate: the stadium crowd is loading (%s): the game's own 30 until a field area", path);
+    if (zone && c30 && crowd_zone(strstr(path, "/script/amx/z_") + 14)) {   // (a stadium you walk in: the crowd is part of the room, #475)
+        if (!__atomic_exchange_n(&g_fp_native, 1, __ATOMIC_RELAXED) || !g_fp.patched) LOG("frame rate: a stadium with its crowd loads (%s): the game's own 30 until another area", path);
+        return; }
     if (zone && __atomic_exchange_n(&g_fp_native, 0, __ATOMIC_RELAXED)) LOG("frame rate: a field area loads (%s)", path);
 }
 // the host's slot rate for the step controller (hle_nvn.c vstep_tick): 120 Hz slots on a 120 Hz screen (android_main.c DM_FPS_SLOTS=120: 60 / 40 / 30 shown evenly), else the patch's rate
