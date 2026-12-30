@@ -10,7 +10,7 @@
 > **Only Snapdragon (Adreno) and Exynos phones with an Xclipse GPU (2200, 1480 and newer) are supported.** Mali and PowerVR phones are not, and that includes older Exynos chips with a Mali GPU, MediaTek and Google Tensor. 1.2.0's engine was only played on a Snapdragon phone. If 1.1.16 runs well on your unsupported phone, stay on it: Android does not let you go back to an older version without uninstalling the app, which also removes its data. Export your save first if you try 1.2.0 anyway.
 
 > [!NOTE]
-> **Version 1.2.4** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). 1.1.16 was announced as the last release; 1.2.0 was an extra one on top of it, with a lot of work on speed, heat and crashes, and 1.2.1 adds a fix for online rooms and a new settings menu. 1.2.2 adds the **BUG CAPTURE** button, 1.2.3 fixes the **720p** resolution option and changes two settings for Exynos phones, and 1.2.4 fixes the jumping crowd in the gym stadiums. There is no promise of more.
+> **Version 1.2.5** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). 1.1.16 was announced as the last release; 1.2.0 was an extra one on top of it, with a lot of work on speed, heat and crashes, and 1.2.1 adds a fix for online rooms and a new settings menu. 1.2.2 adds the **BUG CAPTURE** button, 1.2.3 fixes the **720p** resolution option and changes two settings for Exynos phones, and 1.2.4 fixes the jumping crowd in the gym stadiums. 1.2.5 moves the performance overlay clear of rounded screen corners, keeps the game running when the phone's audio gets stuck, and tries graphics that crashed the driver again in a simpler form before leaving them out. **It is the final version: no more updates are planned.**
 
 > [!IMPORTANT]
 > **No game files, code, shaders or keys are included.** You need your own dump of the game (base game + update 1.3.2) and the `prod.keys` from your own Switch.
@@ -183,6 +183,8 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 - If the new renderer misbehaves on your phone, the older engine is still included: ☰ → Performance → Advanced → **Graphics engine** → **Older**, then restart the game. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonshield/files` (for Sword, in its `0100ABF008968000` folder there) instead. Please also report the problem.
 
 ## Reporting a problem
+
+The project is finished, so new reports are no longer worked on. The steps below still help you find out what is wrong on your phone.
 
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (the Mali and PowerVR parts are for 1.1.16 and are no longer kept up).
 
