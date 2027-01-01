@@ -10,7 +10,7 @@
 > **Only Snapdragon (Adreno) and Exynos phones with an Xclipse GPU (2200, 1480 and newer) are supported.** Mali and PowerVR phones are not, and that includes older Exynos chips with a Mali GPU, MediaTek and Google Tensor. 1.2.0's engine was only played on a Snapdragon phone. If 1.1.16 runs well on your unsupported phone, stay on it: Android does not let you go back to an older version without uninstalling the app, which also removes its data. Export your save first if you try 1.2.0 anyway.
 
 > [!NOTE]
-> **Version 1.2.6** is current: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). 1.1.16 was announced as the last release; 1.2.0 was an extra one on top of it, with a lot of work on speed, heat and crashes, and 1.2.1 adds a fix for online rooms and a new settings menu. 1.2.2 adds the **BUG CAPTURE** button, 1.2.3 fixes the **720p** resolution option and changes two settings for Exynos phones, and 1.2.4 fixes the jumping crowd in the gym stadiums. 1.2.5 moves the performance overlay clear of rounded screen corners, keeps the game running when the phone's audio gets stuck, and tries graphics that crashed the driver again in a simpler form before leaving them out. 1.2.6 brings over the fixes made for Paldea Native since then (picture faults, 60 fps, memory, Exynos, Mali and PowerVR) and makes playing with friends simpler: **Play together** in ☰ → Online. **It is the final version: no more updates are planned.**
+> **Version 1.2.6** is the last one: [download it](https://github.com/simipoB/Galar-Native-Android/releases/latest). No more updates are planned. 1.1.16 was announced as the last release; 1.2.0 was an extra one on top of it, with a lot of work on speed, heat and crashes, and 1.2.1 adds a fix for online rooms and a new settings menu. 1.2.2 adds the **BUG CAPTURE** button, 1.2.3 fixes the **720p** resolution option and changes two settings for Exynos phones, and 1.2.4 fixes the jumping crowd in the gym stadiums. 1.2.5 moves the performance overlay clear of rounded screen corners, keeps the game running when the phone's audio gets stuck, and tries graphics that crashed the driver again in a simpler form before leaving them out. 1.2.6 brings over the fixes made for Paldea Native since then (picture faults, 60 fps, memory, Exynos, Mali and PowerVR) and makes playing with friends simpler: **Play together** in ☰ → Online. **It is the final version: no more updates are planned.**
 
 > [!IMPORTANT]
 > **No game files, code, shaders or keys are included.** You need your own dump of the game (base game + update 1.3.2) and the `prod.keys` from your own Switch.
@@ -186,16 +186,16 @@ Mods stay separate from the app: nothing from a mod is bundled with it.
 
 ## Reporting a problem
 
-The project is finished, so new reports are no longer worked on. The steps below still help you find out what is wrong on your phone.
+The project is finished: every issue is closed and locked, and new ones cannot be opened. The steps below still help you, or someone helping you, find out what is wrong on your phone.
 
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (the Mali and PowerVR parts are for 1.1.16 and are no longer kept up).
 
-**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
+**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, and makes a debug report with them in `Download/`. No game files or saves are included.
 
-If you cannot do that, open an issue by hand. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
+The logs and captures by themselves:
 
 - `Documents/Galar Native/Logs/PokemonSword-log.txt` or `…/PokemonShield-log.txt`
-- After a crash, attach `…-log-previous.txt` (the run before). If the Documents folder can't be written, logs go to `Download/`.
+- After a crash, look at `…-log-previous.txt` (the run before). If the Documents folder can't be written, logs go to `Download/`.
 - **Easiest:** ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonShield-debug-report.zip` or `PokemonSword-…`) and shows where it saved it. No game files or saves are included.
 - For a picture problem, ☰ → Performance → Advanced → **Capture a frame** saves the next frame as pictures and notes in `Download/` (a ZIP ending in `frame-capture.zip`). For a slow scene, **Record the frame's passes** saves a file ending in `framegraph.txt` there. Share either one with the debug report.
 
@@ -207,7 +207,7 @@ Galar Native is free, and it will stay free. If you enjoy it and want to say tha
 
 <a href="https://buymeacoffee.com/simipob"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
 
-It's never required, and every version stays free either way. A bug report with a log helps just as much: see [Reporting a problem](#reporting-a-problem).
+It's never required, and every version stays free either way.
 
 ## Building
 
