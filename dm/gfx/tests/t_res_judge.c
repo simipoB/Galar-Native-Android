@@ -7,7 +7,7 @@
 #include "../native/nr_res_judge.h"
 #include "../../android/app/jni/power_pace.h"
 static int bad; static void ck(int ok, const char *s) { printf("%s: %s\n", ok ? "ok" : "FAIL", s); bad += !ok; }
-static res_judge J; static power_pace P; static int old_rule, ups, cool, asked;
+static res_judge J; static power_pace P; static int old_rule, ups, cool, asked, saver;   // (saver: battery saver, 1: as it is, 100: the whole frame asked for, as until 12-31)
 static double B, work, clk, topclk, heat, late, odd; static float cur, top, fl, lowest; static int changes;
 static float old_step(double avg) {   // nr_res_frame as it was
     double b = B * heat; if (cool > 0) { cool--; return cur; }
@@ -20,7 +20,7 @@ static float old_step(double avg) {   // nr_res_frame as it was
 static void play(double sec) {
     double sum = 0; int n = 0, frames = (int)(sec * 1000 / B); changes = 0; late = 0; lowest = cur;
     for (int i = 0; i < frames; i++) {
-        double w = work * (0.3 + 0.7 * cur * cur) * (1 + 0.04 * (rand() / (double)RAND_MAX * 2 - 1)), t = w / clk, target = P.pct * B / 100; late += t > 1.02 * B;
+        double w = work * (0.3 + 0.7 * cur * cur) * (1 + 0.04 * (rand() / (double)RAND_MAX * 2 - 1)), t = w / clk, target = (saver == 100 ? 100 : saver ? pp_saver(B, P.pct, 1) : P.pct) * B / 100; late += t > 1.02 * B;
         pp_frame(&P, t > B ? t : B, B, 8, t, cur < (old_rule ? top : rj_top(&J, top, fl)) - 0.04f);
         double to = w / target; to = to > topclk ? topclk : to < 0.12 ? 0.12 : to; clk += (to - clk) * (to > clk ? 0.3 : 0.08); if (clk > topclk) clk = topclk;   // (up in a few frames, down slower)
         sum += t; if (++n < 60) continue;
@@ -31,7 +31,7 @@ static void play(double sec) {
     }
     late = 100 * late / frames;
 }
-static void start(double w, double fps) { srand(5); memset(&J, 0, sizeof J); pp_init(&P); B = 1000 / fps; work = w; clk = topclk = heat = 1; cur = top = 1; fl = 0.5f; ups = cool = 0; asked = 1; odd = 0; }
+static void start(double w, double fps) { srand(5); memset(&J, 0, sizeof J); pp_init(&P); B = 1000 / fps; work = w; clk = topclk = heat = 1; cur = top = 1; fl = 0.5f; ups = cool = saver = 0; asked = 1; odd = 0; }
 #define SAY(s) printf("   " s ": %.0f %% now, %.0f %% at the least, %d changes, %.1f %% late\n", cur * 100, lowest * 100, changes, late)
 #define IS(a) (fabsf(cur - (a)) < 0.01f)
 int main(void) {
@@ -49,5 +49,8 @@ int main(void) {
     start(18, 30); fl = 0.7f; heat = 0.6; work = 90; play(60); ck(IS(0.7f), "never under the floor"); start(18, 30); fl = 0.9f; heat = 0.6; play(20); ck(IS(0.9f), "heat neither");
     start(18, 30); odd = 1; play(12); ck(cur < 0.95f, "shown unevenly: lower"); float at = cur; odd = 0; play(60); ck(cur < 0.95f, "not back to the uneven scale at once"); (void)at; play(180); ck(IS(1), "back after 2 minutes");
     start(18, 30); asked = 0; heat = 0.7; play(60); ck(IS(0.8f), "nobody asks for clocks: heat's 80 % all the same");
+    start(18, 30); saver = 100; top = cur = 0.65f; play(300); SAY("battery saver, the whole frame asked for"); ck(IS(0.5f), "battery saver as until 12-31: down to the floor in a light scene (the fault)");
+    start(18, 30); saver = 1; top = cur = 0.65f; play(300); SAY("battery saver"); ck(IS(0.65f) && !changes && late < 0.1, "battery saver: what is set, no change"); work = 90; play(20); ck(cur < 0.6f, "too much: lower all the same"); work = 18; play(60); ck(IS(0.65f), "and back");
+    start(18, 30); saver = 1; play(300); ck(IS(1) && !changes, "battery saver with the full picture set: no change"); start(9, 60); saver = 1; play(120); ck(IS(1) && !changes, "at 60 fps neither");
     printf("t_res_judge: %s\n", bad ? "WRONG" : "all right"); return bad != 0;
 }

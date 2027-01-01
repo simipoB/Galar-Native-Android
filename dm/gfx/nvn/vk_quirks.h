@@ -251,6 +251,13 @@ VKQ_UNUSED static int vkq_env_src(const char *name) {
 }
 // The player's own value of a setting: NULL when it is unset or came from the driver check (a default for this driver: the crash markers still apply to it)
 VKQ_UNUSED static const char *vkq_env_player(const char *name) { return vkq_env_src(name) == 1 ? getenv(name) : NULL; }
+// How BC textures are read on a GPU whose driver has none: decoded to plain RGBA (1: PowerVR, the Mali-G615 on Arm's driver before r49) or converted to ETC2 / ASTC and kept
+//   on disk (0). The one question for both renderers' format tables and for the setup (gfx/tex/tex_prefill.c), whose pack of converted textures is minutes of work and up to
+//   10 GB that an engine that decodes never opens (12-31). gpu_bc_rule: this GPU's rule alone. gpu_bc_decoded: with the player's Texture format, DM_VK_BC_TRANSCODE (off:
+//   decoded, any other value: converted). gpu_bc_word: the rule as the engine tells it to the app at every start (android_main.c dm_tex_note)
+VKQ_UNUSED static int gpu_bc_rule(const gpu_id *g) { return quirk_default(Q_BC_DECODE, g) || quirk_default(Q_G615_SAFE, g); }
+VKQ_UNUSED static int gpu_bc_decoded(const gpu_id *g) { const char *e = getenv("DM_VK_BC_TRANSCODE"); return e ? !strcmp(e, "off") : gpu_bc_rule(g); }
+VKQ_UNUSED static const char *gpu_bc_word(const gpu_id *g, int has_bc, int has_etc2) { return has_bc ? "native" : has_etc2 && !gpu_bc_rule(g) ? "compact" : "decode"; }
 // What was decided, for the start's summary: value and where it came from (from_env: 0 the default, 1 env.txt, 2 the driver check, vkq_env_src). A site calls this
 //   once, when it decides (some decide lazily, at first use, on the replay's or the game's thread: the first call for a rule wins, atomically)
 static int g_qval[Q_N] VKQ_UNUSED, g_qenv[Q_N] VKQ_UNUSED, g_qset[Q_N] VKQ_UNUSED;

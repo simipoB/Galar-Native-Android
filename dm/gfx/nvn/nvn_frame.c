@@ -607,6 +607,11 @@ static int fps_step_cap(void) {
 }
 static int fstep_on(void) { return fps_step_cap() != 0; }   // the host decides the steps in whole vsyncs
 static nvn_fstep g_fs;   // present thread only
+// A frame rate that was lost after ten good seconds is tried again a second later, without waiting for light frames (nvn_fstep.h: the phone's clocks went down with the longer frame)
+_Atomic uint64_t g_nvn_step_wait;   // (the first of its two tries is with the picture as it was, and a try's own frames say nothing yet: the automatic resolution waits until then, ns, half a second at a time; nr_tex.c)
+static void step_wait(const nvn_fstep *s) { atomic_store(&g_nvn_step_wait, s->once > 1 || s->trial ? now_ns() + 500000000ull : 0); }
+static int step_noonce(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_STEP_ONCE"); v = e && *e == '0';
+    LOG("[nvn] a frame rate lost after ten good seconds: %s", v ? "back only once frames are light (DM_NVN_STEP_ONCE=0)" : "tried again after a second, with a smaller picture after two more (DM_NVN_STEP_ONCE=0: back only once frames are light)"); } return v; }
 static _Atomic int g_fs_k;   // the hold presentation follows (0 = not decided yet)
 // Shield's high frame rate (loader.c fps_patch, DM_FPS_TARGET): the same controller with slots of 1 / dm_step_hz, the step going into the game's own step word
 __attribute__((weak)) int dm_step_hz; __attribute__((weak)) uint8_t *dm_step_word;   // graphics unit tests have no loader
@@ -678,7 +683,7 @@ static void fstep_tick(const win_t *o) {
     double cpu = shown - pw / v, cost = cpu > gpu ? cpu : gpu;
     int c = fps_step_cap(), kmin = 60 / c, kmax = kmin >= 2 ? 2 : FSTEP_MAX, k0 = g_fs.k, kmin0 = g_fs.kmin;
     int fixed = (int)__atomic_load_n((uint32_t *)(dm_fps_state + 0x24), __ATOMIC_RELAXED);
-    int n = nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed);
+    g_fs.noonce = step_noonce(); int n = nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed); step_wait(&g_fs);
     __atomic_store_n((uint32_t *)(dm_fps_state + 0x20), (uint32_t)n, __ATOMIC_RELAXED); atomic_store(&g_fs_k, g_fs.k);
     held[g_fs.k]++; if (fixed) fixed_sum += (uint64_t)n;   // the stubs count only the host's steps
     static int fixed_was, nfix;
@@ -739,7 +744,8 @@ static void vstep_tick(const win_t *o) {
     //   (the drop was the vsync link's GPU starvation, nr_api.c rescue; once at 30 the controller never climbed back). Turbo and the live 30 as before
     int turbo = atomic_load(&dm_turbo), s120 = dm_step_hz == 120, fix40 = s120 && fps_cap40() && !turbo && live_fps() != 30,
         kmin, kmax; hold_range(s120 ? per : 0, turbo, live_fps() == 30, fps_cap40(), &kmin, &kmax);
-    int k0 = g_vs.k, n = nvn_fstep_next(&g_vs, shown, cost, kmin, kmax, 0), k = g_vs.k * per;   // (k: the hold in slots of dm_step_hz)
+    g_vs.noonce = step_noonce(); int k0 = g_vs.k, n = nvn_fstep_next(&g_vs, shown, cost, kmin, kmax, 0), k = g_vs.k * per;   // (k: the hold in slots of dm_step_hz)
+    step_wait(&g_vs);
     // The game's step: the 60 FPS mod's (Fl4sh's pchtxt for Sword / Shield 1.3.2, loader.c fps_patch), and nothing else: the interval-2 entry of the game's
     //   frame-time table holds one constant step, 1 / fps (16.67 ms; 33.33 ms while the live rate is 30), written when it changes; the rest of the table stays
     //   the game's own. The world and its animations move by the same step every frame (a step that followed real time, v0.73, moved them by 1-2-3 slots:
@@ -766,7 +772,7 @@ static void vstep_tick(const win_t *o) {
       else if (o->presents % 1800 == 0 && t > t0) { LOG("[nvn] game speed: %.3f of real time (game %.2f s in %.2f s; %s)", (double)gsum / (double)(t - t0), gsum / 1e9, (t - t0) / 1e9,
                                                          turbo ? "Turbo" : fix40 ? (per == 2 ? "40 cap, 30 on the screen's 60 Hz" : "40 cap") : live_fps() == 30 ? "30" : "up to 60"); t0 = t; gsum = 0; } }
     if (k0 && g_vs.k != k0 && nlog < 40) LOG("[nvn] frame step: hold %d → %d slots of %.2f ms at present %llu (cost %.2f slots, GPU %.2f)%s", k0, g_vs.k, v / 1e6,
-                                             (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : "");
+                                             (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : g_vs.grace == FSTEP_GRACE ? ", tried without waiting for light frames" : "");
     if (o->presents % 1800 == 0) { LOG("[nvn] frame step: held 1 / 2 / 3 / 4 slots of %.2f ms %llu / %llu / %llu / %llu frames, %llu late", v / per / 1e6, (unsigned long long)held[1], (unsigned long long)held[2],
                                        (unsigned long long)held[3], (unsigned long long)held[4], (unsigned long long)g_vs.late); memset(held, 0, sizeof held); }
 }
@@ -783,13 +789,13 @@ static void dyn_tick(const win_t *o) {
     double cpu = shown - pw / v;
     { extern _Atomic uint64_t g_nvn_game_work_ns; double w = atomic_load(&g_nvn_game_work_ns) / v; if (w > 0 && w < cpu) cpu = w; }
     double cost = cpu > gpu ? cpu : gpu;
-    int k0 = vs.k; nvn_fstep_next(&vs, shown, cost, 1, 2, 0);
+    vs.noonce = step_noonce(); int k0 = vs.k; nvn_fstep_next(&vs, shown, cost, 1, 2, 0); step_wait(&vs);
     atomic_store(&g_fs_k, vs.k);
     if (&dm_dyn_step && dm_dyn_step) { static uint64_t last; uint64_t ns = vs.k == 1 ? 16666667ull : 33333334ull;   // (the game's frame-time table entry, u64 ns)
         if (&dm_lua_step_tick) dm_lua_step_tick(vs.k);   // (Scarlet / Violet's Lua movement steps follow it: hle_oodle.c)
         if (ns != last) { dm_guest_write_prepare(dm_dyn_step, 8); __atomic_store_n((uint64_t *)dm_dyn_step, ns, __ATOMIC_RELAXED); last = ns;
             LOG("[nvn] game step: %.2f ms a frame (the hold it is shown for)", ns / 1e6); } }
-    if (k0 && vs.k != k0 && nlog < 40) LOG("[nvn] dynamic fps: %d fps at present %llu (cost %.2f slots of 16.67 ms, GPU %.2f)%s", 60 / vs.k, (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : "");
+    if (k0 && vs.k != k0 && nlog < 40) LOG("[nvn] dynamic fps: %d fps at present %llu (cost %.2f slots of 16.67 ms, GPU %.2f)%s", 60 / vs.k, (unsigned long long)o->presents, cost, gpu, ++nlog == 40 ? "; further changes not logged" : vs.grace == FSTEP_GRACE ? ", tried without waiting for light frames" : "");
 }
 // Legends: Arceus at 60 fps (DM_FPS_TARGET=60; the in-game menu): the game advances its logic by a frame time it keeps in its data at main+0x397e8d8, in nanoseconds
 //   (33,333,334: 1/30 s), and asks NVN for present interval 2. The community's "60 FPS Regular Game Speed" cheat for 1.1.1 does the same two things as here: it skips

@@ -629,7 +629,8 @@ static void mtl_init_(void) {
         quirk_note(Q_BC_DECODE, !(tc && strcmp(tc, "off")), tc != NULL);
         if (!tc) setenv("DM_VK_BC_TRANSCODE", "off", 0);
         VLOG("PowerVR: BC textures %s (DM_VK_BC_TRANSCODE=%s, %s)", tc && strcmp(tc, "off") ? "transcoded to ETC2 / ASTC" : "decoded to RGBA", tc ? tc : "off", tc ? "env.txt" : "default here"); }
-    { const char *tc = getenv("DM_VK_BC_TRANSCODE"); nvn_fmt_vk_etc(!f2.features.textureCompressionBC && f2.features.textureCompressionETC2 && !(tc && !strcmp(tc, "off")), f2.features.textureCompressionASTC_LDR); }
+    nvn_fmt_vk_etc(!f2.features.textureCompressionBC && f2.features.textureCompressionETC2 && !gpu_bc_decoded(&g_gpuid), f2.features.textureCompressionASTC_LDR);
+    { extern void dm_tex_note(const char *) __attribute__((weak)); if (dm_tex_note) dm_tex_note(gpu_bc_word(&g_gpuid, f2.features.textureCompressionBC, f2.features.textureCompressionETC2)); }
     // Descriptors updated after binding: the engine never makes such a layout, and with robustBufferAccess on (f2 passes every feature as queried) a driver whose
     //   robustBufferAccessUpdateAfterBind is false must not have them enabled (Turnip on Adreno 740, VUID-VkDeviceCreateInfo-robustBufferAccess-10247): left off
     if (!old11) { f12.descriptorBindingUniformBufferUpdateAfterBind = f12.descriptorBindingStorageBufferUpdateAfterBind = f12.descriptorBindingUniformTexelBufferUpdateAfterBind =
