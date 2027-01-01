@@ -8,8 +8,8 @@
 // With a room set (DM_RELAY / DM_RELAY_ROOM: the in-game menu's Online room) the same runs over the room server's virtual network instead (hle_relay.c): this phone's
 // address is its virtual one (10.13.0.x), the announcements go to the network's broadcast, and joins and node lists are datagrams on port 11453 (the server link is TCP:
 // they arrive, in order); a member gone is the server's notice.
-// Off while mods are on (DM_MODS_ACTIVE, android_main.c boot_guard): Initialize reports failure, so the game says local play is unavailable. Off by default too
-// (since v0.97): on only with DM_LDN=1 (the menu's Online page, Local play) or an online room (DM_RELAY_ROOM). Most Dynamax crash logs (the game's memory pool running
+// Off while mods are on (DM_MODS_ACTIVE, android_main.c boot_guard): Initialize reports failure, so the game says local play is unavailable. By default Sword / Shield
+// are on Auto (from Y on: ldn_mode below) and the other games off (since v0.97): DM_LDN, the menu's Online page. Most Dynamax crash logs (the game's memory pool running
 // dry, #211 #341) had local play hosting in the background the whole time (Pia threads made and dropped every few seconds)
 // Structures (offsets in bytes) as switchbrew documents them: NetworkInfo 0x480 = NetworkId 0x20 (IntentId 0x10: LocalCommunicationId u64, SceneId u16 at +0xa;
 // SessionId 0x10), CommonNetworkInfo 0x30 at +0x20 (Bssid 6, Ssid 0x22 {u8 length, 33 bytes}, Channel s16 +0x28, LinkLevel +0x2a, NetworkType +0x2b),
@@ -33,6 +33,7 @@
 
 enum { ST_NONE, ST_INIT, ST_AP, ST_AP_CREATED, ST_STATION, ST_CONNECTED, ST_ERROR };
 enum { NI_SIZE = 0x480, LDN = 0x50, NODES = LDN + 0x18, NODE = 0x40, MAXN = 8, PORT_BEACON = 11452, PORT_JOIN = 11453 };
+#include "ldn_info.h"
 static const char MAGIC[8] = "PKLDN1\0";
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -46,10 +47,25 @@ long relay_recvfrom(int fd, void *b, unsigned long n, int flags, struct sockaddr
 static int g_relay, g_solo, g_join = -1; static uint32_t g_maddr[MAXN]; static uint16_t g_mport[MAXN]; static struct sockaddr_in g_hostaddr;
 // The mode (DM_LDN, live from the menu): 0 off, 1 Wi-Fi, 2 solo: a lobby on this phone alone, no sockets, so "Invite Others" at a Max Raid Den opens and the den skip works offline
 // (the date-skip idea and first version: DaKaufeeBoii's Galar-Native-Android fork, GPL-3.0, 9bf47981)
-static _Atomic int g_ldn_mode = -1;
-static int parse_ldn_mode(const char *m) { return m && !strcmp(m, "solo") ? 2 : m && !strcmp(m, "1") ? 1 : 0; }
-static int ldn_mode(void) { int m = atomic_load(&g_ldn_mode); if (m < 0) { m = parse_ldn_mode(getenv("DM_LDN")); int u = -1; if (!atomic_compare_exchange_strong(&g_ldn_mode, &u, m)) m = u; } return m; }
+// 3 Auto (Sword / Shield's default, DM_LDN unset): off until the player opens the Y-Comm (Y pressed), then on for AUTO_MS after the last press, and for as long as others
+//   are in the session or an online room is joined. The game asks for local wireless all the time in the field (1,000 Initialize calls an hour, Y never pressed):
+//   simply on, it would host in the background through every battle; simply off, Y ends in an error
+enum { AUTO_MS = 10 * 60000 };
+static _Atomic int g_ldn_mode = -1; static _Atomic uint64_t g_y_at; static _Atomic int g_in_room;
+static uint64_t my_program(void);
+static int is_galar(void) { uint64_t p = my_program(); return p == 0x0100ABF008968000ull || p == 0x01008DB008C2C000ull; }
+static int parse_ldn_mode(const char *m) { return m && !strcmp(m, "solo") ? 2 : m && !strcmp(m, "1") ? 1 : m && !strcmp(m, "off") ? 0 : is_galar() ? 3 : 0; }
+static uint64_t ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+static int ldn_setting(void) { int m = atomic_load(&g_ldn_mode); if (m < 0) { m = parse_ldn_mode(getenv("DM_LDN")); int u = -1; if (!atomic_compare_exchange_strong(&g_ldn_mode, &u, m)) m = u; } return m; }
 void dm_ldn_set_mode(const char *mode) { atomic_store(&g_ldn_mode, parse_ldn_mode(mode)); }
+void dm_ldn_set_room(int in) { atomic_store(&g_in_room, in); }   // an online room joined / left (OnlineBridge.java, by the menu's DM_LDN_ROOM)
+void dm_ldn_y(void) {   // the game's Y pressed (hle_hid.c, any source)
+    if (ldn_setting() != 3) return;
+    uint64_t t = ms_now(), was = atomic_exchange(&g_y_at, t); if (!was || t - was > AUTO_MS) LOG("[ldn] Y: local play on (Auto)"); }
+static int ldn_others(void);
+static int ldn_mode(void) {   // the mode now: Auto is on or off
+    int m = ldn_setting(); if (m != 3) return m;
+    uint64_t y = atomic_load(&g_y_at); return atomic_load(&g_in_room) || (y && ms_now() - y < AUTO_MS) || ldn_others() ? 1 : 0; }
 static long vsend(int fd, const void *b, size_t n, uint32_t ip, uint16_t port) {   // a datagram on the virtual network
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip) }; return relay_sendto(fd, b, n, &to); }
 
@@ -60,7 +76,7 @@ void ldn_signal_event(void) { ev(); }   // (hle_zald.c)
 // ZA Recomp's local-wireless protocol (hle_zald.c): the Wi-Fi / VPN transport since 12-17 (the phones, and ZA Recomp PCs for Z-A, play together; two copies of the app on
 //   one phone too). Chosen at Initialize when not in an online room (and not solo); DM_LDN_PROTO=old: the earlier protocol below (PKLDN1)
 static int g_zald;
-int zald_wanted(void); int zald_init(void); void zald_fini(void); int zald_state(void); int zald_reason(void); int zald_in_session(void);
+int zald_wanted(void); int zald_others(void); int zald_init(void); void zald_fini(void); int zald_state(void); int zald_reason(void); int zald_in_session(void);
 Result zald_open_ap(void); Result zald_close_ap(void); Result zald_create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc); Result zald_destroy(void);
 Result zald_adv(const void *d, uint64_t n); Result zald_policy(int p); Result zald_reject(uint32_t ip); Result zald_open_sta(void); Result zald_close_sta(void);
 Result zald_scan(uint8_t *out, int *count, int max, const uint8_t *filter); Result zald_connect(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int ver);
@@ -102,10 +118,21 @@ static void node_set(uint8_t *ni, int k, uint32_t ip, const char *name, int16_t 
     memcpy(n, &ip, 4); mac_of(ip, n + 4); n[0xa] = (uint8_t)k; n[0xb] = 1; strncpy((char *)n + 0xc, name, 0x20); memcpy(n + 0x2e, &ver, 2);
 }
 static int node_count(const uint8_t *ni) { int c = 0; for (int k = 0; k < MAXN; k++) if (ni[NODES + k * NODE + 0xb]) c++; return c; }
+static int ldn_others(void) { if (g_zald) return zald_others(); return !g_solo && (g_state == ST_AP_CREATED || g_state == ST_CONNECTED) && node_count(g_ni) > 1; }   // (someone else in the session)
+static void solo_start(const char *why) {   // (g_mu held) a lobby on this phone alone, no sockets
+    static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ (unsigned)getpid());
+    g_solo = 1; g_ip = 0x0A0D0001u; g_mask = 0xFFFF0000u;   /* 10.13.0.1: the game refuses a loopback address (DaKaufeeBoii d11f9b1) */
+    for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
+    static const char *last; if (last != why) { last = why; LOG("[ldn] %s", why); } }
 
 // ---------- the host side ----------
 static int send_all(int fd, const void *b, size_t n) { const uint8_t *p = b; while (n) { ssize_t w = send(fd, p, n, MSG_NOSIGNAL); if (w <= 0) return 0; p += w; n -= (size_t)w; } return 1; }
 static int recv_all(int fd, void *b, size_t n) { uint8_t *p = b; while (n) { ssize_t r = recv(fd, p, n, 0); if (r <= 0) return 0; p += r; n -= (size_t)r; } return 1; }
+// the same, but all of it within ms: a byte now and then keeps nobody waiting (the lock is held)
+static int recv_in(int fd, void *b, size_t n, int ms) {
+    uint8_t *p = b; uint64_t end = ms_now() + (uint64_t)ms;
+    while (n) { uint64_t t = ms_now(); struct pollfd pf = { fd, POLLIN, 0 }; if (t >= end || poll(&pf, 1, (int)(end - t)) <= 0) return 0; ssize_t r = recv(fd, p, n, MSG_DONTWAIT); if (r <= 0) return 0; p += r; n -= (size_t)r; }
+    return 1; }
 static void members_update_locked(void) {   // the node list to every member, the host's own event
     g_ni[LDN + 0x17] = (uint8_t)node_count(g_ni);
     if (g_relay) { uint8_t m[1 + NI_SIZE]; m[0] = 'N'; memcpy(m + 1, g_ni, NI_SIZE);
@@ -115,8 +142,8 @@ static void members_update_locked(void) {   // the node list to every member, th
     g_ni[LDN + 0x17] = (uint8_t)node_count(g_ni); ev();
 }
 static void host_accept_locked(int fd) {   // a station's join: 'J', UserName[0x21], LocalCommunicationVersion s16, PassphraseSize u16, Passphrase[0x40]
-    uint8_t j[1 + 0x21 + 2 + 2 + 0x40]; struct timeval tv = { 2, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    if (!recv_all(fd, j, sizeof j) || j[0] != 'J') { close(fd); return; }
+    uint8_t j[1 + 0x21 + 2 + 2 + 0x40]; struct timeval tv = { 2, 0 }; setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);   // (a member that never reads does not hold the host)
+    if (!recv_in(fd, j, sizeof j, 2000) || j[0] != 'J') { close(fd); return; }
     uint16_t pl; memcpy(&pl, j + 0x24, 2); uint16_t hl; memcpy(&hl, g_sec + 2, 2);
     int ok = pl == hl && !memcmp(j + 0x26, g_sec + 4, pl < 0x40 ? pl : 0x40) && !g_ni[LDN + 0x12];   // the game's passphrase; StationAcceptPolicy 0 = accept all
     int k = 1; while (ok && k < MAXN && (k < g_ni[LDN + 0x16] ? g_ni[NODES + k * NODE + 0xb] : 1)) k++;
@@ -124,7 +151,6 @@ static void host_accept_locked(int fd) {   // a station's join: 'J', UserName[0x
     struct sockaddr_in a; socklen_t al = sizeof a; getpeername(fd, (struct sockaddr *)&a, &al);
     char name[0x21]; memcpy(name, j + 1, 0x20); name[0x20] = 0; int16_t ver; memcpy(&ver, j + 0x22, 2);
     node_set(g_ni, k, ntohl(a.sin_addr.s_addr), name, ver); g_member[k] = fd;
-    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     uint8_t acc[2] = { 'A', (uint8_t)k }; send_all(fd, acc, 2);
     LOG("[ldn] %s joined as node %d (%s)", name, k, inet_ntoa(a.sin_addr));
     members_update_locked();
@@ -194,7 +220,7 @@ static void *station_relay_main(void *p) {   // the host's node lists over the v
         int fd; pthread_mutex_lock(&g_mu); fd = g_join; int st = g_state; pthread_mutex_unlock(&g_mu); if (fd < 0 || st != ST_CONNECTED) break;
         struct pollfd pf = { fd, POLLIN, 0 }; if (poll(&pf, 1, 200) <= 0) continue;
         uint8_t m[1 + NI_SIZE]; struct sockaddr_in from; long r = relay_recvfrom(fd, m, sizeof m, MSG_DONTWAIT, &from);
-        if (r == (long)sizeof m && m[0] == 'N') { pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, m + 1, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu); }
+        if (r == (long)sizeof m && m[0] == 'N' && from.sin_addr.s_addr == g_hostaddr.sin_addr.s_addr) { ldn_info_clean(m + 1); pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, m + 1, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu); }
     }
     return NULL;
 }
@@ -213,6 +239,7 @@ static void *station_main(void *p) {   // the host's node list as it changes; th
         uint8_t t; int fd; pthread_mutex_lock(&g_mu); fd = g_host; pthread_mutex_unlock(&g_mu); if (fd < 0) break;
         if (!recv_all(fd, &t, 1) || t != 'N') goto lost;
         uint8_t ni[NI_SIZE]; if (!recv_all(fd, ni, NI_SIZE)) goto lost;
+        ldn_info_clean(ni);
         pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, ni, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu);
         continue;
     lost:
@@ -238,15 +265,15 @@ HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi or 
     pthread_mutex_lock(&g_mu); Result r = RES_OK; g_zald = 0;
     if (mods_on()) { static int said; if (!said++) LOG("[ldn] mods or cheats are on: local play stays on (the player's choice; play with the same mods as the others, or none)"); }
     int mode = ldn_mode(); const char *room = getenv("DM_RELAY_ROOM"); g_solo = 0; g_relay = 0;
-    if (mode == 0 && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 or solo turns it on)"); r = RES_FAIL; }
-    else if (mode == 2 && !(room && *room)) {   // (mods and cheats may stay on: nobody else joins)
-        static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ (unsigned)getpid());
-        g_solo = 1; g_ip = 0x0A0D0001u; g_mask = 0xFFFF0000u;   /* 10.13.0.1: the game refuses a loopback address (DaKaufeeBoii d11f9b1) */ for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
-        LOG("[ldn] local play in solo mode: a lobby on this phone only (den skip)"); }
+    if (mode == 0 && !(room && *room)) { static int said; if (!said++) LOG("[ldn] local play is off (%s)", ldn_setting() == 3 ? "Auto: Y turns it on" : "menu: Online, Local play"); r = RES_FAIL; }
+    else if (mode == 2 && !(room && *room)) solo_start("local play in solo mode: a lobby on this phone only (den skip)");   // (mods and cheats may stay on: nobody else joins)
     else if ((g_relay = getenv("DM_RELAY_ROOM") && *getenv("DM_RELAY_ROOM")) && !relay_start()) { LOG("[RED] [ldn] the online room could not be joined (see [relay] above): local play is off"); r = RES_FAIL; }
     else if (g_relay) { g_ip = relay_vip(); g_mask = 0xFFFF0000u; relay_on_left(peer_left); for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
         struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over the online room, this phone %s", inet_ntoa(a)); }
-    else if (zald_wanted()) { g_zald = 1; if (zald_init()) { g_zald = 0; r = RES_FAIL; } }   // (hle_zald.c: ZA Recomp's protocol)
+    else if (zald_wanted()) { g_zald = 1; int z = zald_init(); if (z) { g_zald = 0;
+        // no network and no friend to reach (mobile data only, flight mode): Sword / Shield's Y-Comm opens all the same and finds nobody, in place of error 2618-0006.
+        //   Each Initialize looks again, so a Wi-Fi network or a room that comes later is used
+        if (z == -2 && is_galar()) solo_start("nobody can be reached (no Wi-Fi, no room, no friend's address): the Y-Comm opens on this phone alone"); else r = RES_FAIL; } }   // (hle_zald.c: ZA Recomp's protocol)
     else if (!wifi_addr(&g_ip, &g_mask)) { { static int said; if (!said++) LOG("[ldn] no Wi-Fi address: local play needs the phone on a Wi-Fi network (mobile data is not used for it)"); } r = RES_FAIL; }
     else { static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ g_ip ^ (unsigned)getpid());
            for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0; struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over Wi-Fi, this phone %s", inet_ntoa(a)); }
@@ -256,6 +283,7 @@ int dm_ldn_in_session(void) { if (g_zald) return zald_in_session(); if (g_solo) 
 HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) {   // the state event goes with the session (as the service: after Finalize nothing signals it); the game attaches one again after its next Initialize. Signalling the
     //   old one there (Initialize's state change) bound a new kernel event over memory the game had destroyed or reused: Sword / Shield aborted in TryWaitSystemEvent (12-17)
     //   g_ev is cleared FIRST: zald_fini's own state change (-> none) signalled it before, and Shield still aborted after a second Initialize (12-17 again)
+    if (ldn_others()) atomic_store(&g_y_at, ms_now());   // (played with others until now: Auto stays on for its time from here, the way back into the lobby)
     g_ev = NULL; if (g_zald) { zald_fini(); g_zald = 0; return; } pthread_mutex_lock(&g_mu); teardown_locked(); g_solo = 0; g_state = ST_NONE; pthread_mutex_unlock(&g_mu); g_ev = NULL; }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { if (g_zald) return zald_state(); return g_state; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: fires on every change", void, h_ldn_Attach, void *e) { hle_bind_system_event(e, 0); g_ev = e; }
@@ -325,7 +353,7 @@ static int passes(const uint8_t *ni, const uint8_t *f) {
 }
 static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) { if (g_zald) return zald_scan(out, count, max, filter);
     if (count) *count = 0; if (g_state != ST_STATION && g_state != ST_AP && g_state != ST_AP_CREATED) return RES_FAIL;   // (a host may scan too)
-    if (g_solo) return RES_OK;   // (nobody else to find)
+    if (g_solo) { usleep(300000); return RES_OK; }   // (nobody else to find; a real scan's time, as the game scans again at once)
     int s = socket(AF_INET, SOCK_DGRAM, 0), one = 1; if (s < 0) return RES_FAIL;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT_BEACON), .sin_addr.s_addr = htonl(INADDR_ANY) };
@@ -336,7 +364,7 @@ static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) { i
         clock_gettime(CLOCK_MONOTONIC, &t); int left = 1000 - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000); if (left <= 0 || n >= max) break;
         struct pollfd pf = { s, POLLIN, 0 }; if (poll(&pf, 1, left) <= 0) break;
         uint8_t pkt[8 + 8 + NI_SIZE]; ssize_t r = recv(s, pkt, sizeof pkt, 0); if (r != (ssize_t)sizeof pkt || memcmp(pkt, MAGIC, 8)) continue;
-        uint64_t p; memcpy(&p, pkt + 8, 8); const uint8_t *ni = pkt + 16;
+        uint64_t p; memcpy(&p, pkt + 8, 8); ldn_info_clean(pkt + 16); const uint8_t *ni = pkt + 16;
         if (!family(p, prog) || rd32(ni + NODES) == g_ip || (filter && !passes(ni, filter))) continue;   // another game, this phone itself, or the game's filter
         int dup = 0; for (int i = 0; i < n; i++) if (!memcmp(out + i * NI_SIZE + 0x10, ni + 0x10, 16)) dup = 1;
         if (!dup) memcpy(out + (n++) * NI_SIZE, ni, NI_SIZE);
@@ -358,8 +386,9 @@ static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int 
             relay_sendto(fd, j, sizeof j, &a);
             struct pollfd pf = { fd, POLLIN, 0 }; pthread_mutex_unlock(&g_mu); int pr = poll(&pf, 1, 500); pthread_mutex_lock(&g_mu); if (pr <= 0) continue;
             uint8_t m[1 + NI_SIZE]; struct sockaddr_in from; long r = relay_recvfrom(fd, m, sizeof m, MSG_DONTWAIT, &from);
-            if (r >= 1 && m[0] == 'R') break;
-            if (r >= 2 && m[0] == 'A') node = m[1];
+            if (r < 1 || from.sin_addr.s_addr != a.sin_addr.s_addr) continue;   // (the host's word only)
+            if (m[0] == 'R') break;
+            if (r >= 2 && m[0] == 'A' && m[1] >= 1 && m[1] < MAXN) node = m[1];
         }
         if (node < 0) { LOG("[ldn] could not join %s in the room", inet_ntoa(a.sin_addr)); if (fd >= 0) close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
         memcpy(g_ni, ni, NI_SIZE); g_join = fd; g_hostaddr = a; g_node = node; g_state = ST_CONNECTED; g_reason = 0; start_thread(station_relay_main); ev();
@@ -369,11 +398,11 @@ static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int 
     int fd = socket(AF_INET, SOCK_STREAM, 0); struct timeval tv = { 3, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     uint8_t j[1 + 0x21 + 2 + 2 + 0x40] = { 'J' }; memcpy(j + 1, uc, 0x21); int16_t v = (int16_t)ver; memcpy(j + 0x22, &v, 2); memcpy(j + 0x24, sc + 2, 2); memcpy(j + 0x26, sc + 4, 0x40);
     uint8_t acc[2] = { 0, 0 };
-    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) || !send_all(fd, j, sizeof j) || !recv_all(fd, acc, 2) || acc[0] != 'A') {
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) || !send_all(fd, j, sizeof j) || !recv_in(fd, acc, 2, 3000) || acc[0] != 'A' || acc[1] < 1 || acc[1] >= MAXN) {
         LOG("[ldn] could not join %s (%s)", inet_ntoa(a.sin_addr), fd >= 0 && acc[0] == 'R' ? "refused" : strerror(errno)); if (fd >= 0) close(fd);
         pthread_mutex_unlock(&g_mu); return RES_FAIL; }
-    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    uint8_t t; if (!recv_all(fd, &t, 1) || t != 'N' || !recv_all(fd, g_ni, NI_SIZE)) { close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
+    uint8_t t; if (!recv_in(fd, &t, 1, 3000) || t != 'N' || !recv_in(fd, g_ni, NI_SIZE, 3000)) { close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
+    ldn_info_clean(g_ni); tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);   // (from here on the list comes when it changes: no end to the wait)
     g_host = fd; g_node = acc[1]; g_state = ST_CONNECTED; g_reason = 0; start_thread(station_main); ev();
     LOG("[ldn] joined %s as node %d", inet_ntoa(a.sin_addr), g_node);
     pthread_mutex_unlock(&g_mu); return RES_OK;
