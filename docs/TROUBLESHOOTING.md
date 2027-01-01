@@ -114,7 +114,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 | --- | --- |
 | Dynamax closes the game on some phones | A known problem (#211). Save before Max Raid Battles and gym battles. |
 | Wild Area water looks darker than on the Switch | A known difference. Nothing to fix on your side. |
-| Local play (link battles, trades, Max Raids) is not offered | Local play is off by default: turn it on in ☰ → Online → **Local play**. Turn mods and cheats off: local play only works with the unmodified game. Everyone needs the same game version. |
+| Local play (link battles, trades, Max Raids) is not offered | It starts by itself when you press Y (☰ → Online → **Local play** → **Auto**). Before **Invite Others** at a den, press Y once, or choose **On**. Everyone needs the same game version, and best the same app version and the same mods. |
 | A DLC area is missing | Run setup again and choose the DLC `.nsp` files together with the base game and the 1.3.2 update. Setup unpacks the DLC itself. |
 
 ## Mods and cheats
